@@ -33,6 +33,23 @@ Formulae.AI.MEDIA_TAGS = new Set(["Graphics.RasterGraphics", "Audio.WaveformAudi
 // localStorage keys
 const AI_CONNECTIONS_KEY    = "aiConnections";
 const AI_ACTIVE_ID_KEY      = "aiActiveConnectionId";
+const AI_DEBUG_INFO_KEY     = "aiDebugInfo";
+
+// "Development/debug info" option, off by default: when on, new answers also
+// record the model's reasoning and the token usage (output provenance)
+Formulae.AI.isDebugInfo = function() {
+	try {
+		return window.localStorage.getItem(AI_DEBUG_INFO_KEY) === "1";
+	}
+	catch (e) {
+		return false;
+	}
+};
+
+Formulae.AI.setDebugInfo = function(value) {
+	if (value) window.localStorage.setItem(AI_DEBUG_INFO_KEY, "1");
+	else       window.localStorage.removeItem(AI_DEBUG_INFO_KEY);
+};
 
 // In-memory state
 Formulae.AI.connections         = [];
@@ -246,9 +263,22 @@ Formulae.AI._findStructuralError = function(expression) {
 // deliberately not awaited here -- they're about populating a display
 // cache, not about structural validity.
 Formulae.AI._validateStructure = function(responseXml) {
+	// DOMParser does not throw on malformed XML: it returns a document with a
+	// <parsererror> element (Firefox: as the root; Chrome: inside a partial
+	// document). Its message says what and where, so the model can fix it.
+	let doc = new DOMParser().parseFromString(responseXml, "text/xml");
+	let parserError = doc.getElementsByTagName("parsererror")[0];
+	if (parserError) {
+		// Chrome puts the message in a <div>; Firefox adds a <sourcetext> echo, left out
+		let message = (parserError.querySelector("div") ?? parserError).cloneNode(true);
+		message.querySelectorAll("sourcetext").forEach(e => e.remove());
+		let detail = message.textContent.replace(/\s+/g, " ").trim().slice(0, 300);
+		return { valid: false, kind: "malformedXml", detail };
+	}
+
 	let expression;
 	try {
-		expression = Formulae.xmlToExpression(responseXml, []);
+		expression = Formulae.xmlElementToExpression(doc.documentElement, []);
 	}
 	catch (e) {
 		return { valid: false, kind: "unparseable", detail: e.message };
@@ -279,6 +309,8 @@ Formulae.AI._buildCorrection = function(verdict) {
 			return `The SVG markup inside your Graphics.VectorGraphics "Value" attribute is not well-formed XML (${verdict.detail}) -- this is separate from the outer Fōrmulæ XML, which was fine. A common cause is a missing "&gt;" closing an element's opening tag. Please provide a corrected response with well-formed SVG markup in the Value attribute.`;
 		case "badWrapper":
 			return `Your response's top-level expression was "${verdict.tag}", but a Fōrmulæ AI response must always be one of: Typesetting.Paragraph, Typesetting.Centering (wrapping a displayed expression), Typesetting.MultiParagraph, or a typesetting list (Typesetting.BulletedList / Typesetting.NumberedList). Please provide a corrected response wrapped in one of these.`;
+		case "malformedXml":
+			return `Your response is not well-formed XML: ${verdict.detail}. Usually an </expression> closes an element too early (for example, a paragraph closed before its last inline items, which leaves them outside it), or one is missing. Check that every <expression> is closed exactly once, at the right place, and provide the complete corrected response.`;
 		case "unparseable":
 			return `Your response could not be parsed as a Fōrmulæ expression (${verdict.detail}). Please provide a corrected response as a single well-formed <expression> element.`;
 		default:
@@ -286,8 +318,9 @@ Formulae.AI._buildCorrection = function(verdict) {
 	}
 };
 
-// Returns { xml, provider, model, reasoning }. The last three describe how the
-// answer was produced (output provenance); model and reasoning may be null.
+// Returns { xml, provider, model, reasoning, usage }. The last four describe how
+// the answer was produced (output provenance); model, reasoning and usage
+// ({ input, cached, output } tokens, summed over a corrective retry) may be null.
 // history: earlier turns, see Formulae.AI.buildHistory
 Formulae.AI.sendToAI = async function(xmlString, controller, history = []) {
 	let info = Formulae.AI.getActiveProvider();
@@ -308,15 +341,30 @@ Formulae.AI.sendToAI = async function(xmlString, controller, history = []) {
 	// now since Tier 1 failures are about response structure, not about
 	// what was in the prompt.
 	let currentXml = strippedXml, currentMediaMap = mediaMap;
-	let responseXml, responseMediaMap, model, reasoning;
+	let responseXml, responseMediaMap, model, reasoning, usage = null;
 
 	for (let attempt = 0; ; attempt++) {
-		({ responseXml, responseMediaMap, model, reasoning } = await info.provider.onPrompt(
+		let result = await info.provider.onPrompt(
 			info.connection.parameters, primer, currentXml, currentMediaMap, controller, history
-		));
+		);
+		({ responseXml, responseMediaMap, model, reasoning } = result);
+
+		// usage adds up over the corrective retry
+		if (result.usage) {
+			let u = result.usage;
+			console.info(`AI usage: input ${u.input}, cached ${u.cached}, output ${u.output}`);
+			usage = usage === null ? { ...u } : {
+				input:  usage.input  + u.input,
+				cached: usage.cached + u.cached,
+				output: usage.output + u.output
+			};
+		}
 
 		let verdict = Formulae.AI._validateStructure(responseXml);
-		if (verdict.valid || attempt >= Formulae.AI.MAX_STRUCTURAL_RETRIES) break;
+		if (verdict.valid) break;
+		console.warn(`AI response rejected (${verdict.kind}${verdict.tag ? ", " + verdict.tag : ""}${verdict.detail ? ": " + verdict.detail : ""})` +
+			(attempt < Formulae.AI.MAX_STRUCTURAL_RETRIES ? ", asking for a correction" : ""), responseXml);
+		if (attempt >= Formulae.AI.MAX_STRUCTURAL_RETRIES) break;
 
 		history = [
 			...history,
@@ -331,7 +379,8 @@ Formulae.AI.sendToAI = async function(xmlString, controller, history = []) {
 		xml:       Formulae.AI.reinsertMedia(responseXml, { ...mediaMap, ...responseMediaMap }),
 		provider:  info.provider.getProviderName(),
 		model:     model ?? null,
-		reasoning: reasoning ?? null
+		reasoning: reasoning ?? null,
+		usage
 	};
 };
 
@@ -467,13 +516,20 @@ Formulae.AI._showMainView = function() {
 <tr><th colspan=4>AI Connections
 <tr><th>Name</th><th>Provider</th><th>Active</th><th>Actions</th>
 ${rows}
+<tr><td colspan=4>
+  <label title="Records the model's reasoning and the token usage of new answers, saved with the document and shown in the AI details view"><input type="checkbox" id="ai-debugInfo"> Development/debug info</label>
+</td></tr>
 <tr><td colspan=4 align=center>
   <button id="ai-add">Add&#x2026;</button>&nbsp;
   <button id="ai-close">Close</button>
 </td></tr>`;
 	
 	Formulae.setModal(table);
-	
+
+	let debugInfo = table.querySelector("#ai-debugInfo");
+	debugInfo.checked = Formulae.AI.isDebugInfo();
+	debugInfo.onchange = () => Formulae.AI.setDebugInfo(debugInfo.checked);
+
 	table.querySelectorAll("input[type=radio][name=ai-active]").forEach(radio => {
 		radio.onchange = () => {
 			Formulae.AI.activeConnectionId = radio.dataset.id;

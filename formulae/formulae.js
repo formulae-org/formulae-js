@@ -136,9 +136,11 @@ Formulae.createExpression = function(tag, ...children) {
 };
 
 // Output provenance: how an output row was produced. It is kept in handler.provenance as
-//    { source, date, duration, provider, model, reasoning }
+//    { source, date, duration, provider, model, reasoning, usage }
 // source is "compute" or "converse", date is milliseconds since the epoch (when the result
-// was produced), duration is in milliseconds, the last three are for converse only.
+// was produced), duration is in milliseconds, the last four are for converse only.
+// usage is { input, cached, output } tokens. reasoning and usage are recorded only with
+// the "Development/debug info" option (Formulae.AI.isDebugInfo).
 // Any field but source may be null. A null provenance means "origin unknown".
 // Always assign it with Formulae.setProvenance, which also updates the row's AI label.
 //
@@ -157,6 +159,13 @@ Formulae.provenanceToRow = function(provenance, rowElement) {
 	if (provenance.provider  != null) rowElement.setAttribute("Provider",  provenance.provider);
 	if (provenance.model     != null) rowElement.setAttribute("Model",     provenance.model);
 	if (provenance.reasoning != null) rowElement.setAttribute("Reasoning", provenance.reasoning);
+
+	let usage = provenance.usage;
+	if (usage != null) {
+		if (usage.input  != null) rowElement.setAttribute("InputTokens",  String(usage.input));
+		if (usage.cached != null) rowElement.setAttribute("CachedTokens", String(usage.cached));
+		if (usage.output != null) rowElement.setAttribute("OutputTokens", String(usage.output));
+	}
 };
 
 Formulae.provenanceFromRow = function(rowElement) {
@@ -168,13 +177,17 @@ Formulae.provenanceFromRow = function(rowElement) {
 		return value !== null && /^\d+$/.test(value) ? Number(value) : null;
 	};
 	
+	let usage = { input: integer("InputTokens"), cached: integer("CachedTokens"), output: integer("OutputTokens") };
+	if (usage.input == null && usage.cached == null && usage.output == null) usage = null;
+
 	return {
 		source:    source,
 		date:      integer("Date"),
 		duration:  integer("Duration"),
 		provider:  rowElement.getAttribute("Provider"),
 		model:     rowElement.getAttribute("Model"),
-		reasoning: rowElement.getAttribute("Reasoning")
+		reasoning: rowElement.getAttribute("Reasoning"),
+		usage:     usage
 	};
 };
 
@@ -257,6 +270,13 @@ Formulae.showProvenance = function(handler) {
 		);
 	}
 	if (provenance.duration != null) addRow(Formulae.messages.labelDuration, Formulae.ellaspedTime(provenance.duration));
+	let usage = provenance.usage;
+	if (usage != null) {
+		let tokens = n => n.toLocaleString(Formulae.locale);
+		if (usage.input  != null) addRow(Formulae.messages.labelInputTokens,  tokens(usage.input));
+		if (usage.cached != null) addRow(Formulae.messages.labelCachedTokens, tokens(usage.cached));
+		if (usage.output != null) addRow(Formulae.messages.labelOutputTokens, tokens(usage.output));
+	}
 	if (provenance.reasoning != null && provenance.reasoning !== "") {
 		let pre = document.createElement("pre");
 		pre.textContent = provenance.reasoning;
@@ -1591,7 +1611,7 @@ Formulae.compute = (alt, isPersistent) => {
 		
 		hResult.setExpression(hReduction.expression);
 		let end = new Date().valueOf();
-		Formulae.setProvenance(hResult, { source: "compute", date: end, duration: end - start, provider: null, model: null, reasoning: null });
+		Formulae.setProvenance(hResult, { source: "compute", date: end, duration: end - start, provider: null, model: null, reasoning: null, usage: null });
 		
 		ReductionManager.externalizeNumbersHandler(hResult, session); // Externalization
 		
@@ -1682,7 +1702,8 @@ Formulae.converse = () => {
 			duration:  null,
 			provider:  active?.provider.getProviderName() ?? null,
 			model:     active?.connection.parameters.model ?? null,
-			reasoning: null
+			reasoning: null,
+			usage:     null
 		};
 		
 		try {
@@ -1703,7 +1724,10 @@ Formulae.converse = () => {
 			hResult.setExpression(responseExpr);
 			provenance.provider  = response.provider;
 			provenance.model     = response.model ?? provenance.model;
-			provenance.reasoning = response.reasoning;
+			if (Formulae.AI.isDebugInfo()) { // for development only, off by default
+				provenance.reasoning = response.reasoning;
+				provenance.usage     = response.usage;
+			}
 		}
 		catch (e) {
 			if (e.name === "AbortError") {

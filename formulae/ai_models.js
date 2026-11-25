@@ -20,6 +20,15 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 Formulae.AI = Formulae.AI || {};
 
+// Token usage of one request, normalized among providers: { input, cached, output }.
+// input includes the cached tokens. null when the provider does not report it.
+// Gemini usage metadata has the same shape in the REST API and the Firebase SDK.
+Formulae.AI.googleUsage = meta => meta ? {
+	input:  meta.promptTokenCount ?? 0,
+	cached: meta.cachedContentTokenCount ?? 0,
+	output: (meta.candidatesTokenCount ?? 0) + (meta.thoughtsTokenCount ?? 0)
+} : null;
+
 Formulae.AI.providers = (() => {
 	function _audioFormatFromMime(mimeType) {
 		const map = {
@@ -127,13 +136,20 @@ Formulae.AI.providers = (() => {
 			}
 			
 			const message = data.choices[0].message;
-			
+			const u = data.usage;
+
 			return {
 				responseXml: message.content,
 				responseMediaMap: {},
 				model: data.model ?? params.model,
 				// reasoning is not standardized among OpenAI-compatible servers
-				reasoning: message.reasoning_content ?? message.reasoning ?? null
+				reasoning: message.reasoning_content ?? message.reasoning ?? null,
+				// prompt caching, when the server has it, is automatic
+				usage: u ? {
+					input:  u.prompt_tokens ?? 0,
+					cached: u.prompt_tokens_details?.cached_tokens ?? 0,
+					output: u.completion_tokens ?? 0
+				} : null
 			};
 		}
 	}
@@ -150,13 +166,12 @@ Formulae.AI.providers = (() => {
 <tr><td>Connection name<td><input type="text" id="ai-connName" size=40>
 <tr><td>API key<td><input type="password" id="ai-apiKey" size=40>
 <tr><td>Model<td>
-  <input type="text" id="ai-model" size=40 list="ai-anthropic-models" placeholder="e.g. claude-sonnet-4-6">
+  <input type="text" id="ai-model" size=40 list="ai-anthropic-models" placeholder="e.g. claude-sonnet-5-5">
   <datalist id="ai-anthropic-models">
-    <option value="claude-opus-4-7">
-    <option value="claude-sonnet-4-6">
-    <option value="claude-haiku-4-5-20251001">
-    <option value="claude-3-5-sonnet-20241022">
-    <option value="claude-3-5-haiku-20241022">
+    <option value="claude-fable-5-2">
+    <option value="claude-opus-5-5">
+    <option value="claude-sonnet-5-5">
+    <option value="claude-haiku-5-5">
   </datalist>
 <tr><td>Max tokens<td><input type="number" id="ai-maxTokens" size=10 value="4096">
 <tr><td colspan=2 align=center>
@@ -165,7 +180,7 @@ Formulae.AI.providers = (() => {
 				Formulae.setModal(table);
 				table.querySelector("#ai-connName").value = name;
 				table.querySelector("#ai-apiKey").value    = existing?.apiKey    || "";
-				table.querySelector("#ai-model").value     = existing?.model     || "claude-sonnet-4-6";
+				table.querySelector("#ai-model").value     = existing?.model     || "claude-sonnet-5-5";
 				table.querySelector("#ai-maxTokens").value = existing?.maxTokens ?? 4096;
 				table.querySelector("#ai-back").onclick = () => resolve(null);
 				table.querySelector("#ai-save").onclick = () => {
@@ -213,13 +228,20 @@ Formulae.AI.providers = (() => {
 				headers: {
 					"Content-Type":      "application/json",
 					"x-api-key":         params.apiKey,
-					"anthropic-version": "2023-06-01"
+					"anthropic-version": "2023-06-01",
+					// Required for CORS: calls from a web page are refused without it.
+					// The key is the user's own, kept in their browser, as for the other providers.
+					"anthropic-dangerous-direct-browser-access": "true"
 				},
+				// Prompt caching: an explicit breakpoint at the end of the primer, the
+				// shared part of every request, plus automatic caching (top-level
+				// cache_control) for the growing conversation. Both 5-minute TTL.
 				body: JSON.stringify({
-					model:      params.model,
-					system:     primer,
-					messages:   [...history, { role: "user", content: userContent }],
-					max_tokens: params.maxTokens
+					model:         params.model,
+					system:        [{ type: "text", text: primer, cache_control: { type: "ephemeral" } }],
+					messages:      [...history, { role: "user", content: userContent }],
+					max_tokens:    params.maxTokens,
+					cache_control: { type: "ephemeral" }
 				})
 			});
 			
@@ -231,18 +253,23 @@ Formulae.AI.providers = (() => {
 			// The answer is not necessarily the first block: thinking blocks precede it
 			const blocks = data.content ?? [];
 			const thinking = blocks.filter(b => b.type === "thinking" && b.thinking).map(b => b.thinking);
+			const u = data.usage;
 			return {
 				responseXml: blocks.filter(b => b.type === "text").map(b => b.text).join(""),
 				responseMediaMap: {},
 				model: data.model ?? params.model,
-				reasoning: thinking.length > 0 ? thinking.join("\n\n") : null
+				reasoning: thinking.length > 0 ? thinking.join("\n\n") : null,
+				// input_tokens is only the part after the last cache breakpoint
+				usage: u ? {
+					input:  (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0),
+					cached: u.cache_read_input_tokens ?? 0,
+					output: u.output_tokens ?? 0
+				} : null
 			};
 		}
 	}
 	
 	class GoogleProvider {
-		constructor() { this._cacheName = null; }
-		
 		getProviderName() { return "Google (Gemini)"; }
 		
 		configure(existing, name = "", connId = null) {
@@ -291,30 +318,11 @@ Formulae.AI.providers = (() => {
 			});
 		}
 		
-		async onStart(params, primer) {
-			this._cacheName = null;
-			try {
-				const cacheResponse = await fetch(
-					`https://generativelanguage.googleapis.com/v1beta/cachedContents?key=${params.apiKey}`,
-					{
-						method: "POST",
-						headers: { "Content-Type": "application/json" },
-						body: JSON.stringify({
-							model: `models/${params.model}`,
-							system_instruction: { parts: [{ text: primer }] },
-							contents: [],
-							ttl: "3600s"
-						})
-					}
-				);
-				const cache = await cacheResponse.json();
-				if (cache.error) throw new Error(cache.error.message);
-				this._cacheName = cache.name;
-			}
-			catch (e) {
-				console.warn("Gemini context cache creation failed, will use system_instruction per-request:", e.message);
-			}
-		}
+		// No explicit context cache (cachedContents): it is not available on
+		// free-tier keys ("TotalCachedContentStorageTokensPerModelFreeTier ...
+		// limit=0"), has a storage cost, and expires. Gemini caches a repeated
+		// prefix implicitly (primer, then the conversation) at no storage cost.
+		async onStart(params, primer) {}
 		
 		async onPrompt(params, primer, xml, mediaMap, controller, history = []) {
 			let parts = [];
@@ -335,12 +343,7 @@ Formulae.AI.providers = (() => {
 				body.generationConfig = { responseModalities: ["TEXT", "IMAGE"] };
 			}
 			
-			if (this._cacheName) {
-				body.cachedContent = this._cacheName;
-			}
-			else {
-				body.system_instruction = { parts: [{ text: primer }] };
-			}
+			body.system_instruction = { parts: [{ text: primer }] };
 			
 			console.log("body");
 			console.log(body);
@@ -379,7 +382,8 @@ Formulae.AI.providers = (() => {
 				responseXml: xmlParts.join(""),
 				responseMediaMap,
 				model: data.modelVersion ?? params.model,
-				reasoning: thoughtParts.length > 0 ? thoughtParts.join("\n\n") : null
+				reasoning: thoughtParts.length > 0 ? thoughtParts.join("\n\n") : null,
+				usage: Formulae.AI.googleUsage(data.usageMetadata)
 			};
 		}
 	}
@@ -496,7 +500,13 @@ Formulae.AI.demoProvider = (() => {
 				try {
 					const result = await model.generateContent(request, { signal: controller.signal });
 					console.info(`Demo AI: answered by ${MODELS[i]} in ${((performance.now() - start) / 1000).toFixed(1)} s`);
-					return { responseXml: result.response.text(), responseMediaMap: {}, model: MODELS[i], reasoning: null };
+					return {
+						responseXml: result.response.text(),
+						responseMediaMap: {},
+						model: MODELS[i],
+						reasoning: null,
+						usage: Formulae.AI.googleUsage(result.response.usageMetadata)
+					};
 				}
 				catch (e) {
 					console.info(`Demo AI: ${MODELS[i]} failed after ${((performance.now() - start) / 1000).toFixed(1)} s: ${e.message}`);
