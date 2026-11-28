@@ -109,13 +109,20 @@ Formulae.AI.providers = (() => {
 
 			console.log(userContent);
 
+			let headers = {
+				"Content-Type"  : "application/json",
+				"Authorization" : `Bearer ${params.apiKey}`
+			};
+			// OpenRouter only: other servers may not allow these headers in CORS preflight
+			if (params.baseUrl.startsWith("https://openrouter.ai/")) {
+				headers["HTTP-Referer"]       = "https://formulae.org"; // Optional. Site URL for rankings on openrouter.ai.
+				headers["X-OpenRouter-Title"] = "Formulae";             // Optional. Site title for rankings on openrouter.ai. Header values must be ISO-8859-1, so no "ō"
+			}
+
 			const response = await fetch(params.baseUrl + "/chat/completions", {
 				signal: controller.signal,
 				method: "POST",
-				headers: {
-					"Content-Type": "application/json",
-					"Authorization": `Bearer ${params.apiKey}`
-				},
+				headers,
 				body: JSON.stringify({
 					model: params.model,
 					messages: [
