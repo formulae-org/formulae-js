@@ -263,6 +263,10 @@ Formulae.AI._findStructuralError = function(expression) {
 // deliberately not awaited here -- they're about populating a display
 // cache, not about structural validity.
 Formulae.AI._validateStructure = function(responseXml) {
+	if (responseXml == null || responseXml.trim() === "") {
+		return { valid: false, kind: "empty" };
+	}
+
 	// DOMParser does not throw on malformed XML: it returns a document with a
 	// <parsererror> element (Firefox: as the root; Chrome: inside a partial
 	// document). Its message says what and where, so the model can fix it.
@@ -311,6 +315,8 @@ Formulae.AI._buildCorrection = function(verdict) {
 			return `Your response's top-level expression was "${verdict.tag}", but a Fōrmulæ AI response must always be one of: Typesetting.Paragraph, Typesetting.Centering (wrapping a displayed expression), Typesetting.MultiParagraph, or a typesetting list (Typesetting.BulletedList / Typesetting.NumberedList). Please provide a corrected response wrapped in one of these.`;
 		case "malformedXml":
 			return `Your response is not well-formed XML: ${verdict.detail}. Usually an </expression> closes an element too early (for example, a paragraph closed before its last inline items, which leaves them outside it), or one is missing. Check that every <expression> is closed exactly once, at the right place, and provide the complete corrected response.`;
+		case "empty":
+			return "Your response was empty. Please provide the complete response as a single <expression> element.";
 		case "unparseable":
 			return `Your response could not be parsed as a Fōrmulæ expression (${verdict.detail}). Please provide a corrected response as a single well-formed <expression> element.`;
 		default:
@@ -333,13 +339,13 @@ Formulae.AI.sendToAI = async function(xmlString, controller, history = []) {
 	let { strippedXml, mediaMap } = Formulae.AI.extractMedia(xmlString);
 
 	// One corrective retry, at most, on top of the normal single round trip.
-	// History turns are plain text only -- on a corrective retry, the model
-	// is re-shown the original prompt as stripped text (media placeholders,
-	// not the actual media bytes) and its own invalid response, then asked
-	// to fix it. Re-attaching the original media to the replayed turn would
-	// need each provider's media-encoding logic to run twice; skipped for
-	// now since Tier 1 failures are about response structure, not about
-	// what was in the prompt.
+	// On a corrective retry, the model is re-shown the original prompt, with
+	// its media (a history turn may carry media, user turns only), and its
+	// own invalid response, then asked to fix it. The model may need the media
+	// again: when the first answer was empty, it has nothing to recycle. The
+	// replayed request is the one just sent, so prompt caching makes it cheap.
+	// A cut-off answer (max tokens reached) is not retried: the same limit
+	// would cut it again.
 	let currentXml = strippedXml, currentMediaMap = mediaMap;
 	let responseXml, responseMediaMap, model, reasoning, usage = null;
 
@@ -360,6 +366,17 @@ Formulae.AI.sendToAI = async function(xmlString, controller, history = []) {
 			};
 		}
 
+		if (result.truncated) {
+			console.warn("AI answer cut off at the output token limit", responseXml);
+			let maxTokens = info.connection.parameters?.maxTokens;
+			throw new Error(
+				"The answer was cut off at the connection's limit of " +
+				(maxTokens ? `${maxTokens} output tokens` : "output tokens") +
+				" (Max tokens). Reasoning models spend part of it on reasoning. " +
+				"Raise Max tokens in Settings → AI connections."
+			);
+		}
+
 		let verdict = Formulae.AI._validateStructure(responseXml);
 		if (verdict.valid) break;
 		console.warn(`AI response rejected (${verdict.kind}${verdict.tag ? ", " + verdict.tag : ""}${verdict.detail ? ": " + verdict.detail : ""})` +
@@ -368,8 +385,9 @@ Formulae.AI.sendToAI = async function(xmlString, controller, history = []) {
 
 		history = [
 			...history,
-			{ role: "user",      content: currentXml },
-			{ role: "assistant", content: responseXml }
+			{ role: "user",      content: currentXml, media: currentMediaMap },
+			// some APIs (Anthropic) reject a message with empty content
+			{ role: "assistant", content: responseXml?.trim() ? responseXml : "(empty response)" }
 		];
 		currentXml = Formulae.AI._buildCorrection(verdict);
 		currentMediaMap = {};

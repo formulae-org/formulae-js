@@ -88,24 +88,26 @@ Formulae.AI.providers = (() => {
 		
 		async onStart(params, primer) {}
 		
-		async onPrompt(params, primer, xml, mediaMap, controller, history = []) {
-			let userContent;
-			if (Object.keys(mediaMap).length === 0) {
-				userContent = xml;
-			}
-			else {
-				userContent = [];
-				for (let [ref, media] of Object.entries(mediaMap)) {
-					userContent.push({ type: "text", text: `[MediaRef: ${ref}]` });
-					if (media.format.startsWith("image/")) {
-						userContent.push({ type: "image_url", image_url: { url: `data:${media.format};base64,${media.data}` } });
-					}
-					else if (media.format.startsWith("audio/")) {
-						userContent.push({ type: "input_audio", input_audio: { data: media.data, format: _audioFormatFromMime(media.format) } });
-					}
+		// Content of a user message: the XML text, preceded by its media, if any
+		_userContent(xml, mediaMap) {
+			if (!mediaMap || Object.keys(mediaMap).length === 0) return xml;
+
+			let content = [];
+			for (let [ref, media] of Object.entries(mediaMap)) {
+				content.push({ type: "text", text: `[MediaRef: ${ref}]` });
+				if (media.format.startsWith("image/")) {
+					content.push({ type: "image_url", image_url: { url: `data:${media.format};base64,${media.data}` } });
 				}
-				userContent.push({ type: "text", text: xml });
+				else if (media.format.startsWith("audio/")) {
+					content.push({ type: "input_audio", input_audio: { data: media.data, format: _audioFormatFromMime(media.format) } });
+				}
 			}
+			content.push({ type: "text", text: xml });
+			return content;
+		}
+
+		async onPrompt(params, primer, xml, mediaMap, controller, history = []) {
+			let userContent = this._userContent(xml, mediaMap);
 
 			console.log(userContent);
 
@@ -127,7 +129,8 @@ Formulae.AI.providers = (() => {
 					model: params.model,
 					messages: [
 						{ role: "system", content: primer      },
-						...history,
+						// media only in user turns; the "media" field itself is not sent
+						...history.map(t => ({ role: t.role, content: t.media ? this._userContent(t.content, t.media) : t.content })),
 						{ role: "user",   content: userContent }
 					],
 					stream: false,
@@ -146,7 +149,9 @@ Formulae.AI.providers = (() => {
 			const u = data.usage;
 
 			return {
-				responseXml: message.content,
+				responseXml: message.content ?? "",
+				// cut off at max_tokens (reasoning counts toward it)
+				truncated: data.choices[0].finish_reason === "length",
 				responseMediaMap: {},
 				model: data.model ?? params.model,
 				// reasoning is not standardized among OpenAI-compatible servers
@@ -206,28 +211,32 @@ Formulae.AI.providers = (() => {
 		
 		async onStart(params, primer) {}
 		
-		async onPrompt(params, primer, xml, mediaMap, controller, history = []) {
-			let userContent;
-			if (Object.keys(mediaMap).length === 0) {
-				userContent = xml;
-			}
-			else {
-				for (let media of Object.values(mediaMap)) {
-					if (!media.format.startsWith("image/")) {
-						throw new Error(`This Anthropic connection does not support ${media.format} input -- the Messages API has no audio-input capability. Use an OpenAI-compatible or Google connection instead.`);
-					}
-				}
+		// Content of a user message: the XML text, preceded by its media, if any
+		_userContent(xml, mediaMap) {
+			if (!mediaMap || Object.keys(mediaMap).length === 0) return xml;
 
-				userContent = [];
-				for (let [ref, media] of Object.entries(mediaMap)) {
-					userContent.push({ type: "text", text: `[MediaRef: ${ref}]` });
-					userContent.push({
-						type:   "image",
-						source: { type: "base64", media_type: media.format, data: media.data }
-					});
+			for (let media of Object.values(mediaMap)) {
+				if (!media.format.startsWith("image/")) {
+					throw new Error(`This Anthropic connection does not support ${media.format} input -- the Messages API has no audio-input capability. Use an OpenAI-compatible or Google connection instead.`);
 				}
-				userContent.push({ type: "text", text: xml });
 			}
+
+			let content = [];
+			for (let [ref, media] of Object.entries(mediaMap)) {
+				content.push({ type: "text", text: `[MediaRef: ${ref}]` });
+				content.push({
+					type:   "image",
+					source: { type: "base64", media_type: media.format, data: media.data }
+				});
+			}
+			content.push({ type: "text", text: xml });
+			return content;
+		}
+
+		async onPrompt(params, primer, xml, mediaMap, controller, history = []) {
+			let userContent = this._userContent(xml, mediaMap);
+			// media only in user turns; the "media" field itself is not sent
+			let messages = history.map(t => ({ role: t.role, content: t.media ? this._userContent(t.content, t.media) : t.content }));
 
 			const response = await fetch("https://api.anthropic.com/v1/messages", {
 				signal: controller.signal,
@@ -246,7 +255,7 @@ Formulae.AI.providers = (() => {
 				body: JSON.stringify({
 					model:         params.model,
 					system:        [{ type: "text", text: primer, cache_control: { type: "ephemeral" } }],
-					messages:      [...history, { role: "user", content: userContent }],
+					messages:      [...messages, { role: "user", content: userContent }],
 					max_tokens:    params.maxTokens,
 					cache_control: { type: "ephemeral" }
 				})
@@ -263,6 +272,7 @@ Formulae.AI.providers = (() => {
 			const u = data.usage;
 			return {
 				responseXml: blocks.filter(b => b.type === "text").map(b => b.text).join(""),
+				truncated: data.stop_reason === "max_tokens",
 				responseMediaMap: {},
 				model: data.model ?? params.model,
 				reasoning: thinking.length > 0 ? thinking.join("\n\n") : null,
@@ -332,17 +342,21 @@ Formulae.AI.providers = (() => {
 		async onStart(params, primer) {}
 		
 		async onPrompt(params, primer, xml, mediaMap, controller, history = []) {
-			let parts = [];
-			for (let [ref, media] of Object.entries(mediaMap)) {
-				parts.push({ text: `[MediaRef: ${ref}]` });
-				parts.push({ inline_data: { mime_type: media.format, data: media.data } });
-			}
-			parts.push({ text: xml });
+			// Parts of a user message: the XML text, preceded by its media, if any
+			let userParts = (text, mediaMap) => {
+				let parts = [];
+				for (let [ref, media] of Object.entries(mediaMap ?? {})) {
+					parts.push({ text: `[MediaRef: ${ref}]` });
+					parts.push({ inline_data: { mime_type: media.format, data: media.data } });
+				}
+				parts.push({ text });
+				return parts;
+			};
 
 			const body = {
 				contents: [
-					...history.map(t => ({ role: t.role === "assistant" ? "model" : t.role, parts: [{ text: t.content }] })),
-					{ role: "user", parts }
+					...history.map(t => ({ role: t.role === "assistant" ? "model" : t.role, parts: userParts(t.content, t.media) })),
+					{ role: "user", parts: userParts(xml, mediaMap) }
 				]
 			};
 			
@@ -369,7 +383,8 @@ Formulae.AI.providers = (() => {
 			console.log(data);
 			if (data.error) throw new Error(data.error.message);
 			
-			let responseParts = data.candidates[0].content.parts;
+			// a cut-off answer may come with no content at all
+			let responseParts = data.candidates[0].content?.parts ?? [];
 			let xmlParts = [], thoughtParts = [], responseMediaMap = {}, genIdx = 0;
 			for (let part of responseParts) {
 				if (part.thought) { // thought summary, not part of the answer
@@ -387,6 +402,7 @@ Formulae.AI.providers = (() => {
 			}
 			return {
 				responseXml: xmlParts.join(""),
+				truncated: data.candidates[0].finishReason === "MAX_TOKENS",
 				responseMediaMap,
 				model: data.modelVersion ?? params.model,
 				reasoning: thoughtParts.length > 0 ? thoughtParts.join("\n\n") : null,
@@ -487,17 +503,21 @@ Formulae.AI.demoProvider = (() => {
 		async onStart(params, primer) {}
 
 		async onPrompt(params, primer, xml, mediaMap, controller, history = []) {
-			let parts = [];
-			for (let [ref, media] of Object.entries(mediaMap)) {
-				parts.push({ text: `[MediaRef: ${ref}]` });
-				parts.push({ inlineData: { mimeType: media.format, data: media.data } });
-			}
-			parts.push({ text: xml });
+			// Parts of a user message: the XML text, preceded by its media, if any
+			let userParts = (text, mediaMap) => {
+				let parts = [];
+				for (let [ref, media] of Object.entries(mediaMap ?? {})) {
+					parts.push({ text: `[MediaRef: ${ref}]` });
+					parts.push({ inlineData: { mimeType: media.format, data: media.data } });
+				}
+				parts.push({ text });
+				return parts;
+			};
 
 			const request = {
 				contents: [
-					...history.map(t => ({ role: t.role === "assistant" ? "model" : t.role, parts: [{ text: t.content }] })),
-					{ role: "user", parts }
+					...history.map(t => ({ role: t.role === "assistant" ? "model" : t.role, parts: userParts(t.content, t.media) })),
+					{ role: "user", parts: userParts(xml, mediaMap) }
 				]
 			};
 
@@ -509,6 +529,7 @@ Formulae.AI.demoProvider = (() => {
 					console.info(`Demo AI: answered by ${MODELS[i]} in ${((performance.now() - start) / 1000).toFixed(1)} s`);
 					return {
 						responseXml: result.response.text(),
+						truncated: result.response.candidates?.[0]?.finishReason === "MAX_TOKENS",
 						responseMediaMap: {},
 						model: MODELS[i],
 						reasoning: null,
