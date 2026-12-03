@@ -66,4 +66,22 @@ In the Fōrmulæ notebook hyperlinks are real, they open a new tab in your brows
 
 #### Generation of simple drawings:
 
-When the requested drawings are simple (consisting of a few, simple graphic primitives), the model chooses to build SVG, which is a image format based in text, so a model able to generate images are not 
+When the requested drawings are simple (consisting of a few, simple graphic primitives), the model chooses to build SVG, which is a image format based in text, so a model able to generate images are not required:
+
+![](https://github.com/formulae-org/.github/blob/main/images/yin_yang.png)
+
+Drawing can be mixed with other kind of expressions:
+
+![](https://github.com/formulae-org/.github/blob/main/images/polygons.png)
+
+![](https://github.com/formulae-org/.github/blob/main/images/venn_numbers.png)
+
+#### Image recognition
+
+The following prompts require a model able to interpret images:
+
+![](https://github.com/formulae-org/.github/blob/main/images/image_mario.png)
+
+Prompt can mix images with other kind of expressions:
+
+![](https://github.com/formulae-org/.github/blob/main/images/image_spot_differences.png)
