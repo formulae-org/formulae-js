@@ -35,3 +35,35 @@ The easiest way to use Fōrmulæ is at [formulae.org](https://formulae.org). The
 ## License
 
 [GNU Affero General Public License v3.0](https://www.gnu.org/licenses/agpl-3.0.html).
+
+## Examples
+
+#### Response with a table:
+
+![](https://github.com/formulae-org/.github/blob/main/images/ai.png)
+
+#### Asking the AI ​​model to format its own response:
+
+![](https://github.com/formulae-org/.github/blob/main/images/array_colors.png)
+
+![](https://github.com/formulae-org/.github/blob/main/images/progressive_formatting.png)
+
+#### Diagram with hyperlinks:
+
+The following is just a non-interactive image, very compressed because of its size. Click to enlarge.
+
+![](https://github.com/formulae-org/.github/blob/main/images/elementary_particles.png)
+
+In the Fōrmulæ notebook hyperlinks are real, they open a new tab in your browser with the required web address.
+
+#### Keycaps:
+
+![](https://github.com/formulae-org/.github/blob/main/images/cut_copy_paste.png)
+
+#### Mathematics
+
+![](https://github.com/formulae-org/.github/blob/main/images/math_induction.png)
+
+#### Generation of simple drawings:
+
+When the requested drawings are simple (consisting of a few, simple graphic primitives), the model chooses to build SVG, which is a image format based in text, so a model able to generate images are not 
