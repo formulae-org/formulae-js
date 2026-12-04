@@ -57,6 +57,8 @@ Formulae.ROW_OUTPUT     = 1;
 Formulae.ROW_PERSISTENT = 2;
 Formulae.ROW_EXPORT     = 3;
 
+Formulae.NON_WHITE_BACKGROUND = "rgb(223, 255, 255)"; // "Non-white" background for Save as image
+
 Formulae.classesMap    = new Map(); // map from tag to expression
 Formulae.actionMap     = new Map(); // map from tag to action
 Formulae.moduleNameMap = new Map(); // map from tag to module name
@@ -1228,6 +1230,7 @@ Formulae.saveAsImage = function() {
 <td>Background
 <td><input type='radio' name='radio' value='t' checked>Transparent
 <br><input type='radio' name='radio' value='w'>White
+<br><input type='radio' name='radio' value='n'>Non-white
 <br><input type='radio' name='radio' value='a'>Answer
 <br><input type='radio' name='radio' value='d'>Definition
 <tr>
@@ -1245,7 +1248,6 @@ Formulae.saveAsImage = function() {
 	}
 	
 	let tableRows  = Formulae.saveAsImageForm.rows;
-	let background = tableRows[1].cells[1].childNodes;
 	let border     = tableRows[2].cells[1].firstChild;
 	let ok         = tableRows[4].cells[0].firstChild;
 	
@@ -1258,13 +1260,16 @@ Formulae.saveAsImage = function() {
 		
 		Formulae.resetModal();
 
+		let bgColor = {
+			t: null,
+			w: "white",
+			n: Formulae.NON_WHITE_BACKGROUND,
+			a: "lightgray",
+			d: "wheat",
+		}[Formulae.saveAsImageForm.querySelector("input[name='radio']:checked").value];
+
 		// SVG export (vector) — renders through the expression engine via the SVGContext shim
 		if (Formulae.saveAsImageForm.querySelector("input[name='format']:checked").value === "svg") {
-			let bgColor = null;
-			if (background[3].checked) bgColor = "white";
-			else if (background[6].checked) bgColor = "lightgray";
-			else if (background[9].checked) bgColor = "wheat";
-
 			let svg = Formulae.renderExpressionSVG(Formulae.sExpression, b, bgColor);
 
 			let a = document.createElement('a');
@@ -1290,11 +1295,9 @@ Formulae.saveAsImage = function() {
 		
 		newHandler.prepareDisplay(false);
 		
-		if (!background[0].checked) { // white
+		if (bgColor !== null) {
 			newContext.save();
-			if (background[3].checked) newContext.fillStyle = "white";
-			if (background[6].checked) newContext.fillStyle = "lightgray";
-			if (background[9].checked) newContext.fillStyle = "wheat";
+			newContext.fillStyle = bgColor;
 			newContext.fillRect(-1, -1, newCanvas.width, newCanvas.height);
 			newContext.restore();
 		}
