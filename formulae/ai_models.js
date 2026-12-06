@@ -119,6 +119,7 @@ Formulae.AI.providers = (() => {
 			if (params.baseUrl.startsWith("https://openrouter.ai/")) {
 				headers["HTTP-Referer"]       = "https://formulae.org"; // Optional. Site URL for rankings on openrouter.ai.
 				headers["X-OpenRouter-Title"] = "Formulae";             // Optional. Site title for rankings on openrouter.ai. Header values must be ISO-8859-1, so no "ō"
+				headers["X-OpenRouter-Categories"] = "programming-app,general-chat"; // Optional. At most 2 per request, from OpenRouter's fixed list
 			}
 
 			const response = await fetch(params.baseUrl + "/chat/completions", {

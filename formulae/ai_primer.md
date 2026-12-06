@@ -749,8 +749,8 @@ is represented as an outer `List.List` containing one `List.List` per row, each 
 
 | Tag | Description | Number of subexpressions | Description of subexpressions | Serialized attributes |
 | --- | --- | --- | --- | --- |
-| `List.Table` | Denotes the visualization of a matrix as a bidimensional table | One or two | Subexpression 1: the matrix to display as a table; subexpression 2 (optional): a list used as a header row | |
-| `List.UndecoratedTable` | Denotes the visualization of a matrix as a bidimensional table without grid line decorations | One or two | Subexpression 1: the matrix to display as an undecorated table; subexpression 2 (optional): a list used as a header row | |
+| `List.Table` | Denotes the visualization of a matrix as a bidimensional table | One | The matrix to display as a table | |
+| `List.UndecoratedTable` | Denotes the visualization of a matrix as a bidimensional table without grid line decorations | One | The matrix to display as an undecorated table | |
 
 ---
 
