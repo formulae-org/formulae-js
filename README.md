@@ -74,7 +74,7 @@ Drawing can be mixed with other kind of expressions:
 
 ![](https://github.com/formulae-org/.github/blob/main/images/polygons.png)
 
-![](https://github.com/formulae-org/.github/blob/main/images/venn_numbers.png)
+![](https://github.com/formulae-org/.github/blob/main/images/moire.png)
 
 #### Image recognition
 
