@@ -56,6 +56,12 @@ The following is just a non-interactive image, very compressed because of its si
 
 In the Fōrmulæ notebook hyperlinks are real, they open a new tab in your browser with the required web address.
 
+#### Context
+
+A prompt is sent together with the earlier prompts and answers above it, so it can refer to them:
+
+![](https://github.com/formulae-org/.github/blob/main/images/context_text.png)
+
 #### Keycaps:
 
 ![](https://github.com/formulae-org/.github/blob/main/images/cut_copy_paste.png)
@@ -72,7 +78,7 @@ Creating a cheatsheet of formulas:
 
 #### Generation of simple drawings:
 
-When the requested drawings are simple (consisting of a few, simple graphic primitives), the model chooses to build SVG, which is a image format based in text, so a model able to generate images are not required:
+When the requested drawings are simple (consisting of a few, simple graphic primitives), the model chooses to build SVG, which is a image format based in text, so a model able to generate images is **not** required:
 
 ![](https://github.com/formulae-org/.github/blob/main/images/yin_yang.png)
 
@@ -92,6 +98,10 @@ Truchet tiles:
 
 ![](https://github.com/formulae-org/.github/blob/main/images/truchet.png)
 
+The context is not only text: here each prompt changes the drawing produced by the previous answer:
+
+![](https://github.com/formulae-org/.github/blob/main/images/context_drawings.png)
+
 #### Image recognition
 
 The following prompts require a model able to interpret images:
@@ -101,3 +111,11 @@ The following prompts require a model able to interpret images:
 Prompt can mix images with other kind of expressions:
 
 ![](https://github.com/formulae-org/.github/blob/main/images/image_spot_differences.png)
+
+#### Audio recognition
+
+Fōrmulæ supports audio expressions. They are shown as icons. In the notebook they are actionable in order to be played.
+
+Audio expressions can be anywhere in both the prompt and the answer.
+
+![](https://github.com/formulae-org/.github/blob/main/images/audio_table.png)
