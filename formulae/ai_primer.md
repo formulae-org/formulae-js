@@ -814,7 +814,7 @@ is represented as an outer `List.List` containing one `List.List` per row, each 
 
 | Tag | Description | Number of subexpressions | Description of subexpressions | Serialized attributes |
 | --- | --- | --- | --- | --- |
-| `Symbolic.Function` | Denotes a function | Two | Subexpression 1: the function expression (typically a symbol); subexpression 2: the argument(s) — a single expression or a `List.List` of arguments | |
+| `Symbolic.Function` | Denotes a function | Two | Subexpression 1: the function expression (typically a symbol); subexpression 2: the arguments — **always** a `List.List`, even for exactly one argument or for none (an empty `List.List`) | |
 | `Symbolic.Lambda` | Denotes a lambda abstraction (anonymous function) | Two | Subexpression 1: the parameter(s) — a single symbol or a `List.List` of symbols; subexpression 2: the body expression | |
 | `Symbolic.Return` | Denotes an early-return expression for use inside the body of a function or lambda expression; delivers its subexpression as the result of the enclosed function call or lambda application, bypassing any remaining body evaluation | One | The value to return | |
 
@@ -829,6 +829,30 @@ f(x, y, ...) ← body
 Then it is a function abstraction (or function definition).
 
 In any other case it is a function application (or function call).
+
+The second subexpression of `Symbolic.Function` must always be a `List.List`. Parentheses are drawn only around a list, so a bare argument renders as plain juxtaposition (`f x`), and nested calls such as f(g(x)) collapse into `fgx`, which reads as a product.
+
+* One argument: a `List.List` with one element.
+* One argument that is itself a list: a `List.List` with one element, and that element is the list.
+* No arguments: an empty `List.List`.
+
+Example: f(g(x))
+
+```xml
+<expression tag="Symbolic.Function">
+    <expression tag="Symbolic.Symbol" Name="f"/>
+    <expression tag="List.List">
+        <expression tag="Symbolic.Function">
+            <expression tag="Symbolic.Symbol" Name="g"/>
+            <expression tag="List.List">
+                <expression tag="Symbolic.Symbol" Name="x"/>
+            </expression>
+        </expression>
+    </expression>
+</expression>
+```
+
+This renders as `f(g(x))`. Without the two `List.List` wrappers, it would render as `fgx`.
 
 ---
 
