@@ -256,6 +256,113 @@ Formulae.AI._findStructuralError = function(expression) {
 	return null;
 };
 
+// ─── Malformed XML: repair and diagnosis ───────────────────────────────────
+
+Formulae.AI._hasParserError = xml =>
+	new DOMParser().parseFromString(xml, "text/xml").getElementsByTagName("parsererror").length > 0;
+
+// Repairs the one malformation that has a single possible reading: surplus
+// </expression> closers after the top-level expression is already complete
+// (seen with gemini-3.5-flash-lite, which kept repeating it on the corrective
+// retry). Closers are removed from the end only, and a result is accepted
+// only if it parses cleanly, so every closer removed closed nothing. Anything
+// else is returned unchanged, for the corrective retry.
+Formulae.AI._repairXml = function(xml) {
+	if (xml == null || xml.trim() === "" || !Formulae.AI._hasParserError(xml)) return xml;
+	const closer = /<\/expression\s*>$/;
+	let text = xml.trimEnd(), removed = 0;
+	while (closer.test(text)) {
+		text = text.replace(closer, "").trimEnd();
+		++removed;
+		if (!Formulae.AI._hasParserError(text)) {
+			console.info(`AI response repaired: ${removed} surplus </expression> removed at the end`);
+			return text;
+		}
+	}
+	return xml;
+};
+
+// Says where the nesting of a malformed response goes wrong, more precisely
+// than the XML parser's message, which only reports where the parser gave up.
+// Phrased for both audiences: the model (corrective retry) and the reader
+// (final error). Returns null when the nesting is fine or the response is
+// broken in a way this does not analyze (a malformed tag, stray text inside):
+// the parser's own message is then all there is.
+Formulae.AI._diagnoseNesting = function(xml) {
+	if (xml == null) return null;
+
+	// attribute values are matched as whole quoted strings, so a raw ">" inside
+	// one (e.g. SVG source) cannot end a tag early
+	const token     = /<expression((?:\s+[^\s=\/>]+\s*=\s*(?:"[^"]*"|'[^']*'))*)\s*(\/?)>|<\/expression\s*>/g;
+	const attribute = /([^\s=\/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+	const closers   = /<\/expression\s*>/g;
+
+	const tagOf = attributes => {
+		for (let a of attributes.matchAll(attribute)) {
+			if (a[1] === "tag") return a[2] ?? a[3];
+		}
+		return "?";
+	};
+	const where = i => {
+		let before = xml.slice(0, i);
+		let column = i - before.lastIndexOf("\n");
+		if (!xml.includes("\n")) return `column ${column}`;
+		return `line ${(before.match(/\n/g)?.length ?? 0) + 1}, column ${column}`;
+	};
+	const snippet = i => {
+		let s = xml.slice(i, i + 60).replace(/\s+/g, " ");
+		return `"${s}${xml.length > i + 60 ? "…" : ""}"`;
+	};
+	const plural = (k, one, many) => k === 1 ? one : many;
+
+	// an XML declaration is allowed before the root
+	let first = xml.match(/^\s*(<\?xml[^?]*\?>\s*)?/)[0].length;
+	if (first === xml.length) return null;
+	if (!xml.startsWith("<expression", first)) {
+		return `The response must start directly with <expression, with nothing before it (no prose, no markdown code fence). Remove ${snippet(first)} and anything else before the first <expression.`;
+	}
+
+	let stack = [], root = null, rootClose = -1, rootEnd = -1, pos = first;
+	token.lastIndex = first;
+	for (let m; rootEnd < 0 && (m = token.exec(xml)) !== null; ) {
+		if (xml.slice(pos, m.index).trim() !== "") return null; // stray text or a malformed tag
+		if (m[0].startsWith("</")) {
+			stack.pop();
+			if (stack.length === 0) { rootClose = m.index; rootEnd = token.lastIndex; }
+		}
+		else {
+			let element = { tag: tagOf(m[1]), index: m.index };
+			if (root === null) root = element;
+			if (m[2] !== "/") stack.push(element);
+			else if (element === root) { rootClose = m.index; rootEnd = token.lastIndex; }
+		}
+		pos = token.lastIndex;
+	}
+
+	if (rootEnd >= 0) {
+		let rest = xml.slice(rootEnd);
+		if (rest.trim() === "") return null; // the nesting is fine, the problem is elsewhere
+		let restStart = rootEnd + rest.search(/\S/);
+		if (/^(\s*<\/expression\s*>)+\s*$/.test(rest)) {
+			let k = rest.match(closers).length;
+			return `It has ${k} more </expression> than needed: the top-level <expression tag="${root.tag}"> is already closed at ${where(rootClose)}, so ` +
+				plural(k, `the </expression> at ${where(restStart)} closes nothing. Remove it.`, `the ${k} </expression> after it close nothing. Remove them.`);
+		}
+		if (!/<\/?expression/.test(rest)) {
+			return `There is text after the top-level <expression tag="${root.tag}">, which ends at ${where(rootEnd - 1)}: ${snippet(restStart)}. The response must be the XML only; remove that text.`;
+		}
+		return `The top-level <expression tag="${root.tag}"> is already closed at ${where(rootClose)}, but more content follows it at ${where(restStart)}: ${snippet(restStart)}. ` +
+			`An </expression> before that point closes an element too early (for example, a paragraph closed before its last inline items), leaving the rest outside. Move it to the right place.`;
+	}
+
+	if (xml.slice(pos).trim() !== "") return null; // stray text at the end
+	if (stack.length > 0) {
+		let open = stack.map(e => `<expression tag="${e.tag}"> (${where(e.index)})`);
+		return `${plural(open.length, "This element is", "These elements are")} never closed (outermost first): ${open.join(", ")}. Add the missing </expression> at the right place.`;
+	}
+	return null;
+};
+
 // Deliberately does not attempt to judge whether the response is a sensible
 // combination of expressions, or whether it satisfies the prompt -- both
 // are undecidable in general (see file header). Promises returned by
@@ -277,7 +384,7 @@ Formulae.AI._validateStructure = function(responseXml) {
 		let message = (parserError.querySelector("div") ?? parserError).cloneNode(true);
 		message.querySelectorAll("sourcetext").forEach(e => e.remove());
 		let detail = message.textContent.replace(/\s+/g, " ").trim().slice(0, 300);
-		return { valid: false, kind: "malformedXml", detail };
+		return { valid: false, kind: "malformedXml", detail, hint: Formulae.AI._diagnoseNesting(responseXml) };
 	}
 
 	let expression;
@@ -314,6 +421,9 @@ Formulae.AI._buildCorrection = function(verdict) {
 		case "badWrapper":
 			return `Your response's top-level expression was "${verdict.tag}", but a Fōrmulæ AI response must always be one of: Typesetting.Paragraph, Typesetting.Centering (wrapping a displayed expression), Typesetting.MultiParagraph, or a typesetting list (Typesetting.BulletedList / Typesetting.NumberedList). Please provide a corrected response wrapped in one of these.`;
 		case "malformedXml":
+			if (verdict.hint) {
+				return `Your response is not well-formed XML: ${verdict.detail}. ${verdict.hint} Provide the complete corrected response.`;
+			}
 			return `Your response is not well-formed XML: ${verdict.detail}. Usually an </expression> closes an element too early (for example, a paragraph closed before its last inline items, which leaves them outside it), or one is missing. Check that every <expression> is closed exactly once, at the right place, and provide the complete corrected response.`;
 		case "empty":
 			return "Your response was empty. Please provide the complete response as a single <expression> element.";
@@ -347,7 +457,7 @@ Formulae.AI.sendToAI = async function(xmlString, controller, history = []) {
 	// A cut-off answer (max tokens reached) is not retried: the same limit
 	// would cut it again.
 	let currentXml = strippedXml, currentMediaMap = mediaMap;
-	let responseXml, responseMediaMap, model, reasoning, usage = null;
+	let responseXml, responseMediaMap, model, reasoning, usage = null, verdict;
 
 	for (let attempt = 0; ; attempt++) {
 		let result = await info.provider.onPrompt(
@@ -377,9 +487,11 @@ Formulae.AI.sendToAI = async function(xmlString, controller, history = []) {
 			);
 		}
 
-		let verdict = Formulae.AI._validateStructure(responseXml);
+		responseXml = Formulae.AI._repairXml(responseXml);
+		verdict = Formulae.AI._validateStructure(responseXml);
 		if (verdict.valid) break;
 		console.warn(`AI response rejected (${verdict.kind}${verdict.tag ? ", " + verdict.tag : ""}${verdict.detail ? ": " + verdict.detail : ""})` +
+			(verdict.hint ? " " + verdict.hint : "") +
 			(attempt < Formulae.AI.MAX_STRUCTURAL_RETRIES ? ", asking for a correction" : ""), responseXml);
 		if (attempt >= Formulae.AI.MAX_STRUCTURAL_RETRIES) break;
 
@@ -391,6 +503,23 @@ Formulae.AI.sendToAI = async function(xmlString, controller, history = []) {
 		];
 		currentXml = Formulae.AI._buildCorrection(verdict);
 		currentMediaMap = {};
+	}
+
+	// Still invalid after the correction. An answer that only has bad nodes
+	// (unknown tag, wrong arity, bad attribute, bad SVG, wrong wrapper) is shown
+	// as it is: the permissive parse marks just those nodes, the rest is useful.
+	// One that cannot be parsed at all would only show as "This is not a
+	// Fōrmulæ expression", hiding the cause, so it becomes an error row.
+	const again = "even after a request for correction";
+	switch (verdict.valid ? null : verdict.kind) {
+		case "malformedXml":
+			throw new Error(`The model's answer was not well-formed XML, ${again}: ${verdict.detail}.` + (verdict.hint ? " " + verdict.hint : ""));
+		case "empty":
+			throw new Error(`The model's answer was empty, ${again}.`);
+		case "unparseable": {
+			let start = responseXml.trim().slice(0, 80).replace(/\s+/g, " ");
+			throw new Error(`The model's answer is not a Fōrmulæ expression, ${again}. It starts with: ${start}${responseXml.trim().length > 80 ? "…" : ""}`);
+		}
 	}
 
 	return {
