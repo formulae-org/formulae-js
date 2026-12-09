@@ -98,6 +98,10 @@ Truchet tiles:
 
 ![](https://github.com/formulae-org/.github/blob/main/images/truchet.png)
 
+Metro map:
+
+![](https://github.com/formulae-org/.github/blob/main/images/metro_map.png)
+
 The context is not only text: here each prompt changes the drawing produced by the previous answer:
 
 ![](https://github.com/formulae-org/.github/blob/main/images/context_drawings.png)
