@@ -76,7 +76,7 @@ Creating a cheatsheet of formulas:
 
 ![](https://github.com/formulae-org/.github/blob/main/images/integrals.png)
 
-#### Generation of simple drawings:
+#### Generation of drawings:
 
 When the requested drawings are simple (consisting of a few, simple graphic primitives), the model chooses to build SVG, which is a image format based in text, so a model able to generate images is **not** required:
 
@@ -94,6 +94,10 @@ Feynman diagram:
 
 ![](https://github.com/formulae-org/.github/blob/main/images/feynman.png)
 
+Divisor lattice:
+
+![](https://github.com/formulae-org/.github/blob/main/images/lattice.png)
+
 Truchet tiles:
 
 ![](https://github.com/formulae-org/.github/blob/main/images/truchet.png)
@@ -101,6 +105,14 @@ Truchet tiles:
 Metro map:
 
 ![](https://github.com/formulae-org/.github/blob/main/images/metro_map.png)
+
+Pentagram construction by compass and straightedge
+
+![](https://github.com/formulae-org/.github/blob/main/images/pentagram.png)
+
+Celestial map:
+
+![](https://github.com/formulae-org/.github/blob/main/images/celestial_map.png)
 
 The context is not only text: here each prompt changes the drawing produced by the previous answer:
 
