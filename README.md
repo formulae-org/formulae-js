@@ -110,6 +110,10 @@ Pentagram construction by compass and straightedge
 
 ![](https://github.com/formulae-org/.github/blob/main/images/pentagram.png)
 
+Music sheet from a song:
+
+![](https://github.com/formulae-org/.github/blob/main/images/music_sheet.png)
+
 Celestial map:
 
 ![](https://github.com/formulae-org/.github/blob/main/images/celestial_map.png)
