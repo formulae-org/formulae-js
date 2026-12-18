@@ -104,6 +104,7 @@ Formulae.AI.extractMedia = function(xmlString) {
 	let counter = 0;
 	doc.querySelectorAll("expression").forEach(el => {
 		if (Formulae.AI.MEDIA_TAGS.has(el.getAttribute("tag"))) {
+			if (el.getAttribute("Description") === "") el.removeAttribute("Description");
 			let data = el.getAttribute("Value");
 			if (data) {
 				let ref = `media-${counter++}`;
@@ -123,61 +124,100 @@ Formulae.AI.extractMedia = function(xmlString) {
 // the converse pairs (input row + AI answer) from the nearest row flagged as a
 // conversation start (inclusive), or from the top of the script. Computed results,
 // composing rows, definition rows, rows of unknown origin and error answers are not
-// sent. Media in earlier turns is not attached again: its data is replaced by
-// MediaRef="omitted". When the turns exceed the budget (characters), the oldest
-// pairs are dropped whole.
+// sent. When the turns exceed the budget (characters, media data not counted),
+// the oldest pairs are dropped whole.
+//
+// Media in earlier turns (phase 4, budget A): every item is numbered hist-0,
+// hist-1, ... from the oldest kept pair, and sent again, newest first, while
+// its data fits the media budget (base64 characters); older items become
+// MediaRef="omitted", keeping their Description, if any. Media only drops off
+// at the old end, so the history stays byte-stable and cacheable. Media of a
+// user turn is attached to that turn; media of an answer to the user turn that
+// follows it (OpenAI-compatible and Anthropic accept media only in user turns),
+// for the last answer the current prompt ("carry").
 
 Formulae.AI.HISTORY_BUDGET      = 200000; // ≈ 50k tokens
 Formulae.AI.DEMO_HISTORY_BUDGET =  40000; // ≈ 10k tokens
 
-Formulae.AI.omitMedia = function(xmlString) {
-	let doc = new DOMParser().parseFromString(xmlString, "text/xml");
-	let changed = false;
+Formulae.AI.MEDIA_BUDGET      = 8000000; // base64 characters, ≈ 6 MB of files, a few generated PNGs
+Formulae.AI.DEMO_MEDIA_BUDGET = 2000000;
+
+// Takes the data (Value, Format) out of the media expressions of a row's XML
+// document and returns it; each one gets MediaRef="omitted" until the media
+// budget decides. An empty Description is dropped.
+Formulae.AI._stripMedia = function(doc) {
+	let items = [];
 	doc.querySelectorAll("expression").forEach(el => {
-		if (Formulae.AI.MEDIA_TAGS.has(el.getAttribute("tag")) && (el.hasAttribute("Value") || el.hasAttribute("MediaRef"))) {
-			el.removeAttribute("Value");
-			el.removeAttribute("Format");
-			el.setAttribute("MediaRef", "omitted");
-			changed = true;
-		}
+		if (!Formulae.AI.MEDIA_TAGS.has(el.getAttribute("tag"))) return;
+		if (el.getAttribute("Description") === "") el.removeAttribute("Description");
+		if (!el.hasAttribute("Value") && !el.hasAttribute("MediaRef")) return;
+		let data = el.getAttribute("Value");
+		if (data) items.push({ el, data, format: el.getAttribute("Format") });
+		el.removeAttribute("Value");
+		el.removeAttribute("Format");
+		el.setAttribute("MediaRef", "omitted");
 	});
-	return changed ? new XMLSerializer().serializeToString(doc) : xmlString;
+	return items;
 };
 
 // index: the row of the prompt being sent
-Formulae.AI.buildHistory = async function(index, budget) {
+// returns { turns: [{ role, content, media? }], carry: media for the current prompt }
+Formulae.AI.buildHistory = async function(index, budget, mediaBudget) {
 	let handlers = Formulae.handlers;
-	if (handlers[index].conversationStart) return [];
-	
+	if (handlers[index].conversationStart) return { turns: [], carry: {} };
+
 	let first = 0;
 	for (let i = index - 1; i >= 0; --i) {
 		if (handlers[i].conversationStart) { first = i; break; }
 	}
-	
+
+	let serialize = doc => new XMLSerializer().serializeToString(doc);
 	let pairs = [];
 	for (let i = first; i < index - 1; ++i) {
 		let input = handlers[i], output = handlers[i + 1];
 		if (input.type != Formulae.ROW_INPUT || output.type != Formulae.ROW_OUTPUT) continue;
 		if (output.provenance?.source != "converse") continue;
 		if (output.expression.getTag() == "Error") continue;
-		
-		pairs.push([
-			{ role: "user",      content: Formulae.AI.omitMedia(new XMLSerializer().serializeToString(await input .expression.toXML())) },
-			{ role: "assistant", content: Formulae.AI.omitMedia(new XMLSerializer().serializeToString(await output.expression.toXML())) }
-		]);
+
+		let docs  = [ await input.expression.toXML(), await output.expression.toXML() ];
+		let items = docs.map(doc => Formulae.AI._stripMedia(doc));
+		pairs.push({ docs, items, size: serialize(docs[0]).length + serialize(docs[1]).length });
 		++i; // the output row is consumed
 	}
-	
+
 	let total = 0, kept = 0;
 	for (let j = pairs.length - 1; j >= 0; --j) {
-		let size = pairs[j][0].content.length + pairs[j][1].content.length;
-		if (total + size > budget) break;
-		total += size;
+		if (total + pairs[j].size > budget) break;
+		total += pairs[j].size;
 		++kept;
 	}
 	if (kept < pairs.length) console.info(`AI history: ${pairs.length - kept} older pair(s) dropped, over the budget of ${budget} characters`);
-	
-	return pairs.slice(pairs.length - kept).flat();
+	pairs = pairs.slice(pairs.length - kept);
+
+	// media budget: numbered from the oldest, sent from the newest while it fits
+	let all = pairs.flatMap(p => p.items.flat());
+	all.forEach((item, k) => item.ref = `hist-${k}`);
+	let used = 0, sent = 0;
+	for (let k = all.length - 1; k >= 0; --k) {
+		if (used + all[k].data.length > mediaBudget) break;
+		used += all[k].data.length;
+		all[k].sent = true;
+		all[k].el.setAttribute("MediaRef", all[k].ref);
+		++sent;
+	}
+	if (all.length > 0) console.info(`AI history: ${sent} media item(s) sent (${(used / 1e6).toFixed(1)} MB of base64), ${all.length - sent} omitted`);
+
+	let mapOf = items => Object.fromEntries(items.filter(it => it.sent).map(it => [ it.ref, { data: it.data, format: it.format } ]));
+	let turns = [], carry = {};
+	for (let p of pairs) {
+		let media = { ...carry, ...mapOf(p.items[0]) }; // the previous answer's media first
+		turns.push(Object.keys(media).length > 0
+			? { role: "user", content: serialize(p.docs[0]), media }
+			: { role: "user", content: serialize(p.docs[0]) });
+		turns.push({ role: "assistant", content: serialize(p.docs[1]) });
+		carry = mapOf(p.items[1]);
+	}
+	return { turns, carry };
 };
 
 Formulae.AI.reinsertMedia = function(xmlString, mediaMap) {
@@ -190,12 +230,120 @@ Formulae.AI.reinsertMedia = function(xmlString, mediaMap) {
 			el.setAttribute("Value", media.data);
 			if (media.format) el.setAttribute("Format", media.format);
 			el.removeAttribute("MediaRef");
+			// the prompt it was generated from becomes its description
+			let prompt = el.getAttribute("Prompt")?.trim();
+			el.removeAttribute("Prompt");
+			el.removeAttribute("Source");
+			el.removeAttribute("Edit");
+			if (prompt) el.setAttribute("Description", prompt);
 		}
-		else if (ref && (ref.startsWith("gen-") || ref === "omitted")) { // unresolved
+		else if (ref?.startsWith("gen-") && el.getAttribute("Prompt")?.trim()) {
+			// not generated (no capability, or a failure): its description, as text
+			console.warn(`AI response: placeholder MediaRef="${ref}" has no generated media, replaced by its Prompt as text`);
+			let kind = el.getAttribute("tag") === "Audio.WaveformAudio" ? "audio" : "image";
+			let text = doc.createElement("expression");
+			text.setAttribute("tag", "String.Text");
+			text.setAttribute("Value", `[${kind}: ${el.getAttribute("Prompt").trim()}]`);
+			let replacement = text;
+			// where a block is expected, a paragraph
+			if (["Typesetting.MultiParagraph", "Typesetting.BulletedList", "Typesetting.NumberedList"].includes(el.parentNode?.getAttribute?.("tag"))) {
+				replacement = doc.createElement("expression");
+				replacement.setAttribute("tag", "Typesetting.Paragraph");
+				replacement.appendChild(text);
+			}
+			el.parentNode.replaceChild(replacement, el);
+		}
+		else if (ref && (ref.startsWith("gen-") || ref.startsWith("hist-") || ref.startsWith("media-") || ref === "omitted")) { // unresolved
+			if (ref.startsWith("gen-")) console.warn(`AI response: placeholder MediaRef="${ref}" has no generated media, removed`);
 			el.parentNode?.removeChild(el);
 		}
 	});
 	return new XMLSerializer().serializeToString(doc);
+};
+
+// Generates, from their Prompt attribute, the gen-N placeholders of the
+// response that have no media in mediaMap, if the provider can generate that
+// kind of media. Adds the media to mediaMap; returns the usage with the
+// generation requests added. A placeholder that cannot be generated stays
+// unresolved, and reinsertMedia removes it.
+//
+// A change of an earlier image ("make it bluer") carries Source (the MediaRef
+// of that image, among the media sent: sentMedia) and Edit (the change, in
+// the user's terms): the generator gets the source image and the Edit text,
+// so it edits instead of redrawing (poc/image_edit_google.js, 2026-12-15: the
+// pose and the scene were kept; the text alone drew a different scene). The
+// wording matters: a description of the result recolored only the cat, "Make
+// it bluer" tinted the whole picture. If the source image was not sent
+// (omitted), the image is drawn from its Prompt alone.
+Formulae.AI._generateMissingMedia = async function(info, responseXml, mediaMap, controller, usage, sentMedia = {}) {
+	if (!responseXml?.includes("gen-") || typeof info.provider.onGenerateMedia !== "function") return usage;
+	let params = info.connection.parameters;
+	let doc = new DOMParser().parseFromString(responseXml, "text/xml");
+	let jobs = [];
+	doc.querySelectorAll("expression[MediaRef]").forEach(el => {
+		let ref = el.getAttribute("MediaRef");
+		if (!ref.startsWith("gen-") || mediaMap[ref]) return;
+		let kind = el.getAttribute("tag") === "Graphics.RasterGraphics" ? "image" : "audio";
+		let prompt = el.getAttribute("Prompt")?.trim();
+		if (!prompt) { console.warn(`AI response: ${ref} has no Prompt, cannot be generated`); return; }
+		if (!info.provider.canGenerateMedia(params, kind)) { console.warn(`AI response: this connection cannot generate ${kind} (${ref})`); return; }
+		let sourceRef = el.getAttribute("Source")?.trim();
+		let source = sourceRef ? sentMedia[sourceRef] ?? null : null;
+		if (sourceRef && !source) console.warn(`AI response: ${ref} edits ${sourceRef}, which was not sent; drawn from its Prompt`);
+		let edit = el.getAttribute("Edit")?.trim();
+		let text = !source ? prompt : edit || `Edit this image so that it matches: ${prompt}. Keep everything else (composition, pose, background, framing) unchanged.`;
+		jobs.push({ ref, kind, text, source, sourceRef: source ? sourceRef : null });
+	});
+	if (jobs.length === 0) return usage;
+
+	let start = performance.now();
+	let results = await Promise.allSettled(jobs.map(job => info.provider.onGenerateMedia(params, job.kind, job.text, controller, job.source)));
+	results.forEach((result, i) => {
+		let job = jobs[i];
+		if (result.status === "rejected") {
+			console.warn(`AI response: generating ${job.ref} failed: ${result.reason?.message ?? result.reason}`);
+			return;
+		}
+		let { media, usage: u } = result.value;
+		if (u) usage = usage === null ? { ...u } : { input: usage.input + u.input, cached: usage.cached + u.cached, output: usage.output + u.output };
+		if (media) mediaMap[job.ref] = media;
+		else console.warn(`AI response: generating ${job.ref} returned no ${job.kind}`);
+	});
+	console.info(`AI response: ${jobs.length} placeholder(s) generated from their Prompt in ${((performance.now() - start) / 1000).toFixed(1)} s:`, jobs.map(j => `${j.ref}${j.sourceRef ? ` (edit of ${j.sourceRef})` : ""} ${mediaMap[j.ref] ? "ok" : "failed"}`).join(", "));
+	return usage;
+};
+
+// Builds the answer for a response that carries media but no valid expression
+// (media-only models, e.g. image models answering with just the image): each
+// item centered, preceded by the loose text, if any, as a caption. Uses the
+// gen-N placeholders, which reinsertMedia then fills.
+Formulae.AI.wrapMedia = function(text, mediaMap) {
+	let doc = document.implementation.createDocument(null, null);
+	let expr = (tag, attrs = {}, ...children) => {
+		let el = doc.createElement("expression");
+		el.setAttribute("tag", tag);
+		for (let [name, value] of Object.entries(attrs)) el.setAttribute(name, value);
+		children.forEach(c => el.appendChild(c));
+		return el;
+	};
+
+	let blocks = [];
+	let caption = text?.trim();
+	if (caption && !caption.startsWith("<")) { // loose prose, not broken XML
+		blocks.push(expr("Typesetting.Paragraph", {}, expr("String.Text", { Value: caption })));
+	}
+	for (let [ref, media] of Object.entries(mediaMap)) {
+		let tag = media.format?.startsWith("image/") ? "Graphics.RasterGraphics" :
+		          media.format?.startsWith("audio/") ? "Audio.WaveformAudio" : null;
+		if (tag === null) {
+			console.warn(`AI response: generated media ${ref} of format ${media.format} cannot be shown, dropped`);
+			continue;
+		}
+		blocks.push(expr("Typesetting.Centering", {}, expr(tag, { MediaRef: ref })));
+	}
+
+	let root = blocks.length === 1 ? blocks[0] : expr("Typesetting.MultiParagraph", {}, ...blocks);
+	return new XMLSerializer().serializeToString(root);
 };
 
 // ─── Tier 1: structural response validation ────────────────────────────────
@@ -387,12 +535,18 @@ Formulae.AI._validateStructure = function(responseXml) {
 		return { valid: false, kind: "malformedXml", detail, hint: Formulae.AI._diagnoseNesting(responseXml) };
 	}
 
-	let expression;
+	let expression, promises = [];
 	try {
-		expression = Formulae.xmlElementToExpression(doc.documentElement, []);
+		expression = Formulae.xmlElementToExpression(doc.documentElement, promises);
 	}
 	catch (e) {
 		return { valid: false, kind: "unparseable", detail: e.message };
+	}
+	finally {
+		// Pending loads (images) are not needed to check the structure. A media
+		// placeholder (MediaRef, no Value yet) fails to load: ignore it, instead
+		// of an uncaught rejection.
+		promises.forEach(p => p.catch(() => {}));
 	}
 
 	let badNode = Formulae.AI._findStructuralError(expression);
@@ -438,7 +592,8 @@ Formulae.AI._buildCorrection = function(verdict) {
 // the answer was produced (output provenance); model, reasoning and usage
 // ({ input, cached, output } tokens, summed over a corrective retry) may be null.
 // history: earlier turns, see Formulae.AI.buildHistory
-Formulae.AI.sendToAI = async function(xmlString, controller, history = []) {
+// carry: media of the last answer in the history, attached to the current prompt
+Formulae.AI.sendToAI = async function(xmlString, controller, history = [], carry = {}) {
 	let info = Formulae.AI.getActiveProvider();
 	if (!info) throw new Error("No active AI connection configured");
 	let primer = await Formulae.AI._getPrimer();
@@ -456,7 +611,9 @@ Formulae.AI.sendToAI = async function(xmlString, controller, history = []) {
 	// replayed request is the one just sent, so prompt caching makes it cheap.
 	// A cut-off answer (max tokens reached) is not retried: the same limit
 	// would cut it again.
-	let currentXml = strippedXml, currentMediaMap = mediaMap;
+	let currentXml = strippedXml, currentMediaMap = { ...carry, ...mediaMap };
+	// every media item sent, so an answer can show an earlier one again (hist-N)
+	let sentMedia = Object.assign({}, ...history.map(t => t.media ?? {}), currentMediaMap);
 	let responseXml, responseMediaMap, model, reasoning, usage = null, verdict;
 
 	for (let attempt = 0; ; attempt++) {
@@ -489,7 +646,22 @@ Formulae.AI.sendToAI = async function(xmlString, controller, history = []) {
 
 		responseXml = Formulae.AI._repairXml(responseXml);
 		verdict = Formulae.AI._validateStructure(responseXml);
-		if (verdict.valid) break;
+		let mediaRefs = Object.keys(responseMediaMap ?? {});
+		if (verdict.valid) {
+			let unreferenced = mediaRefs.filter(ref => !responseXml.includes(`"${ref}"`)).length;
+			if (unreferenced > 0) console.warn(`AI response: ${unreferenced} generated media item(s) not referenced, dropped`);
+			break;
+		}
+		// media with no valid expression (media-only models, e.g. an image
+		// model answering with just the image): the expression is built around
+		// the media. No retry: it would lose the media, and the new answer may
+		// have none.
+		if (mediaRefs.length > 0) {
+			console.info(`AI response: media without a valid expression (${verdict.kind}), wrapped`, responseXml);
+			responseXml = Formulae.AI.wrapMedia(responseXml, responseMediaMap);
+			verdict = { valid: true };
+			break;
+		}
 		console.warn(`AI response rejected (${verdict.kind}${verdict.tag ? ", " + verdict.tag : ""}${verdict.detail ? ": " + verdict.detail : ""})` +
 			(verdict.hint ? " " + verdict.hint : "") +
 			(attempt < Formulae.AI.MAX_STRUCTURAL_RETRIES ? ", asking for a correction" : ""), responseXml);
@@ -522,8 +694,13 @@ Formulae.AI.sendToAI = async function(xmlString, controller, history = []) {
 		}
 	}
 
+	// Generated images the model did not attach itself are generated from the
+	// Prompt attribute of their gen-N placeholder, all at once.
+	responseMediaMap = { ...responseMediaMap };
+	usage = await Formulae.AI._generateMissingMedia(info, responseXml, responseMediaMap, controller, usage, sentMedia);
+
 	return {
-		xml:       Formulae.AI.reinsertMedia(responseXml, { ...mediaMap, ...responseMediaMap }),
+		xml:       Formulae.AI.reinsertMedia(responseXml, { ...sentMedia, ...responseMediaMap }),
 		provider:  info.provider.getProviderName(),
 		model:     model ?? null,
 		reasoning: reasoning ?? null,

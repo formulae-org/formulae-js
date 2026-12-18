@@ -1712,11 +1712,15 @@ Formulae.converse = () => {
 		try {
 			let xml = new XMLSerializer().serializeToString(await Formulae.handlers[index].expression.toXML());
 			
-			let budget = active?.provider === Formulae.AI.demoProvider ? Formulae.AI.DEMO_HISTORY_BUDGET : Formulae.AI.HISTORY_BUDGET;
-			let history = await Formulae.AI.buildHistory(index, budget);
-			console.info(`AI history: ${history.length / 2} earlier pair(s) sent`);
-			
-			let response = await Formulae.AI.sendToAI(xml, controller, history);
+			let demo = active?.provider === Formulae.AI.demoProvider;
+			let history = await Formulae.AI.buildHistory(
+				index,
+				demo ? Formulae.AI.DEMO_HISTORY_BUDGET : Formulae.AI.HISTORY_BUDGET,
+				demo ? Formulae.AI.DEMO_MEDIA_BUDGET   : Formulae.AI.MEDIA_BUDGET
+			);
+			console.info(`AI history: ${history.turns.length / 2} earlier pair(s) sent`);
+
+			let response = await Formulae.AI.sendToAI(xml, controller, history.turns, history.carry);
 			
 			if (controller.signal.aborted) return;
 			
@@ -2638,6 +2642,7 @@ Formulae.xmlToCrawling = function(element, container) {
 			let p = document.createElement("p");
 			let img = document.createElement("img");
 			img.src = "data:image/png;base64," + element.getAttribute("Value");
+			img.alt = element.getAttribute("Description") ?? "";
 			container.appendChild(p);
 			p.appendChild(img);
 			return;

@@ -1563,30 +1563,43 @@ Audio is referenced the same way:
 
 The label `[MediaRef: media-0]` will appear in the conversation immediately before the corresponding media item so you can associate the two.
 
-**Media in earlier messages** — media is attached only to the current prompt. In earlier messages of the conversation, a media expression appears as `MediaRef="omitted"`. The media *was* attached when that message was sent, and the answer that followed was written while seeing it; it is just no longer attached now. Rely on what the earlier answers said about it. If a question needs details those answers do not cover, say that the media is no longer attached (not that it was never seen), and ask the user to include it again in the prompt. Never use `MediaRef="omitted"` in a response.
+**Media in earlier messages** — media in earlier messages of the conversation is referenced as `hist-0`, `hist-1`, … (oldest first) and attached again, as far as the size allows:
 
-**Referencing input media in a response** — if your answer needs to include a media item that was part of the prompt, use the same `MediaRef` identifier:
+- Media in an earlier user message is attached to that message, labelled `[MediaRef: hist-N]`.
+- Media in an earlier **answer** (an image you generated, for example) is attached to the user message that **follows** that answer, labelled with the same `[MediaRef: hist-N]`; the media of your last answer is therefore attached to the current prompt. It is the same item as the one in your answer, not something new from the user.
+
+Older media may no longer be attached: it then appears as `MediaRef="omitted"`. It *was* attached when that message was sent, and the answer that followed was written while seeing it. Rely on its `Description` attribute, if any (for a generated image, the prompt it was generated from), and on what the earlier answers said about it. If a question needs details these do not cover, say that the media is no longer attached (not that it was never seen), and ask the user to include it again in the prompt. Never use `MediaRef="omitted"` in a response.
+
+**Referencing input media in a response** — if your answer needs to include a media item that was part of the prompt or of an earlier message, use the same `MediaRef` identifier:
 
 ```xml
 <expression tag="Graphics.RasterGraphics" MediaRef="media-0"/>
+<expression tag="Graphics.RasterGraphics" MediaRef="hist-2"/>
 ```
 
-**AI-generated media in a response** — if you generate new media, you must do two things together:
+**Changing an earlier image** (e.g. "make it bluer") — answer with a new generated image (below) that also carries:
 
-1. Place a placeholder expression in the XML for each item, using sequential identifiers starting from `gen-0`:
+- `Source`: the `MediaRef` of the image to change (e.g. `hist-0`, or `media-0` for an image in the prompt).
+- `Edit`: the change, as an instruction in the user's own terms, not reinterpreted (e.g. "Make it bluer", "Remove the hat", "Make the cat sit"). The image generator receives the source image and this instruction, and edits it.
 
 ```xml
-<expression tag="Graphics.RasterGraphics" MediaRef="gen-0"/>
-<expression tag="Graphics.RasterGraphics" MediaRef="gen-1"/>
+<expression tag="Graphics.RasterGraphics" MediaRef="gen-0" Source="hist-0" Edit="Make it bluer" Prompt="A photograph of a tabby cat sitting on a weathered wooden deck, garden in the background, cool blue tones overall"/>
 ```
 
-2. **Actively generate each item and include it as an `inline_data` part** in the same response, one per `gen-N` placeholder, in the same order. The system reads those parts and pairs them with the matching `MediaRef` identifiers. If the data is not present as a separate part, the placeholder cannot be resolved and the item will be missing from the output.
+The `Prompt` is still required and still describes the whole changed image, not only the change (start from the earlier image's `Description` and from what you see in it): it becomes the new image's description, and it is used to draw the image from scratch if the source image is no longer attached.
 
-In other words: the XML carries the structure, and the API parts carry the binary data. A response that omits the `inline_data` parts for any `gen-N` placeholder is an **incomplete response**.
+**AI-generated images in a response** — for each new image, place a placeholder expression in the XML, using sequential identifiers starting from `gen-0`, and give it a `Prompt` attribute:
 
-**Before finishing your response:** if your XML contains any `gen-N` MediaRef identifiers, confirm that you have generated and included one `inline_data` part for each, in order. If any are missing, generate the item before completing the response.
+```xml
+<expression tag="Graphics.RasterGraphics" MediaRef="gen-0" Prompt="A red cat sitting on a wooden floor, watercolor illustration, warm light, white background"/>
+<expression tag="Graphics.RasterGraphics" MediaRef="gen-1" Prompt="A golden retriever sitting on a wooden floor, watercolor illustration matching a companion cat drawing, warm light, white background"/>
+```
 
-If you cannot guarantee that requested media will be generated and included as an `inline_data` part — because of safety restrictions, content policy, a generation failure, or because the connection you're running on has no generation capability for that media type at all — **do not include the media element**. A `gen-N` placeholder with no matching `inline_data` part produces a broken result in the output. When in doubt, omit it and provide a text description instead.
+The `Prompt` is a complete, self-contained description of that image (subject, style, colors, composition, any text it must show), good enough for an image generator that sees nothing else: neither the conversation, nor the rest of your answer, nor the other images. Repeat in each prompt whatever the images must share (style, palette).
+
+If you can generate images yourself, also include each image as a native image part of your response, in the order of the placeholders. Any placeholder left without an image is generated by the system from its `Prompt`, so the `Prompt` is always required.
+
+Use placeholders only for images that are asked for or clearly useful. Never use `gen-N` for audio: generated audio is not available.
 
 ### Images
 
@@ -1665,7 +1678,7 @@ Unlike `Graphics.RasterGraphics`, a `Graphics.VectorGraphics` never uses `MediaR
 
 | Tag | Description | Number of subexpressions | Description of subexpressions | Serialized attributes |
 | --- | --- | --- | --- | --- |
-| `Graphics.RasterGraphics` | Represents a raster (bitmap) graphics | Zero | | "MediaRef": identifier referencing the media content passed natively via the API (e.g., "media-0" for input media, "gen-0" for AI-generated media) |
+| `Graphics.RasterGraphics` | Represents a raster (bitmap) graphics | Zero | | "MediaRef": identifier referencing the media content passed natively via the API (e.g., "media-0" for input media, "hist-0" for media of earlier messages, "gen-0" for AI-generated media); "Prompt": for AI-generated media only, a self-contained description of the image to generate; "Source" and "Edit": for a generated image that changes an earlier one, the `MediaRef` of that image and the change as an instruction; "Description": optional, a description of an existing image (e.g. the prompt it was generated from); on new images write `Prompt`, not `Description` |
 
 Use the media mechanism above for both reading and generating a raster image. Reserve raster for genuinely photographic or naturalistic content — a real scene, object, or subject, rendered the way a camera would capture it.
 
@@ -1745,28 +1758,26 @@ The image is passed natively via the API and referenced in the XML by `MediaRef=
             </expression>
             <expression tag="List.List">
                 <expression tag="String.Text" Value="Spring"/>
-                <expression tag="Graphics.RasterGraphics" MediaRef="gen-0"/>
+                <expression tag="Graphics.RasterGraphics" MediaRef="gen-0" Prompt="A spring landscape: a meadow with blossoming cherry trees and fresh green grass, soft morning light, watercolor illustration"/>
             </expression>
             <expression tag="List.List">
                 <expression tag="String.Text" Value="Summer"/>
-                <expression tag="Graphics.RasterGraphics" MediaRef="gen-1"/>
+                <expression tag="Graphics.RasterGraphics" MediaRef="gen-1" Prompt="A summer landscape: a sunny beach with blue sea and a clear sky, bright midday light, watercolor illustration"/>
             </expression>
             <expression tag="List.List">
                 <expression tag="String.Text" Value="Autumn"/>
-                <expression tag="Graphics.RasterGraphics" MediaRef="gen-2"/>
+                <expression tag="Graphics.RasterGraphics" MediaRef="gen-2" Prompt="An autumn landscape: a forest path covered in orange and red fallen leaves, warm afternoon light, watercolor illustration"/>
             </expression>
             <expression tag="List.List">
                 <expression tag="String.Text" Value="Winter"/>
-                <expression tag="Graphics.RasterGraphics" MediaRef="gen-3"/>
+                <expression tag="Graphics.RasterGraphics" MediaRef="gen-3" Prompt="A winter landscape: snow-covered pine trees and a frozen lake, cold blue light, watercolor illustration"/>
             </expression>
         </expression>
     </expression>
 </expression>
 ```
 
-The `List.Table` holds a single `List.List` subexpression (the matrix), which itself contains one `List.List` per row. The first row is the header (wrapped in `Visualization.Bold`); subsequent rows are data rows. The four AI-generated images are referenced by `MediaRef="gen-0"` through `MediaRef="gen-3"` in the order they are returned by the API.
-
-**Note:** this response is only complete when accompanied by four `inline_data` parts — one generated image per season, in the order `gen-0` through `gen-3`. The XML alone, without the image data, is an incomplete response.
+The `List.Table` holds a single `List.List` subexpression (the matrix), which itself contains one `List.List` per row. The first row is the header (wrapped in `Visualization.Bold`); subsequent rows are data rows. The four AI-generated images are referenced by `MediaRef="gen-0"` through `MediaRef="gen-3"`, each with its own self-contained `Prompt`; the shared style ("watercolor illustration") is repeated in every prompt, since each image is generated separately.
 
 ### Audio
 
@@ -1776,7 +1787,7 @@ When a prompt contains audio, it's identifiable directly by its tag.
 
 | Tag | Description | Number of subexpressions | Description of subexpressions | Serialized attributes |
 | --- | --- | --- | --- | --- |
-| `Audio.WaveformAudio` | Represents a waveform audio clip | Zero | | "MediaRef": identifier referencing the audio content passed natively via the API (e.g., "media-0" for input audio) |
+| `Audio.WaveformAudio` | Represents a waveform audio clip | Zero | | "MediaRef": identifier referencing the audio content passed natively via the API (e.g., "media-0" for input audio, "hist-0" for audio of earlier messages) |
 
 **Example — reading audio.** The user embeds an audio clip inside a `Typesetting.Paragraph` prompt. The AI transcribes it and responds with a `Typesetting.Paragraph`.
 
@@ -1799,5 +1810,5 @@ When a prompt contains audio, it's identifiable directly by its tag.
 
 The audio clip is passed natively via the API and referenced in the XML by `MediaRef="media-0"`.
 
-If you cannot generate requested audio — no capability, safety restriction, or generation failure — decline gracefully per the rule above: omit it, describe in text instead.
+Generated audio is not available: if audio is requested, say so and answer in text instead (e.g. the words that would be spoken).
 

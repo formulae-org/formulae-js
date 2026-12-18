@@ -60,6 +60,7 @@ Formulae.AI.providers = (() => {
 <tr><td>API key<td><input type="password" id="ai-apiKey" size=40>
 <tr><td>Model<td><input type="text" id="ai-model" size=40 placeholder="e.g. openai/gpt-4o">
 <tr><td>Max tokens<td><input type="number" id="ai-maxTokens" size=10 value="4096">
+<tr><td>Image generation<td><label><input type="checkbox" id="ai-imageGen"> Enable (requires an image model, e.g. google/gemini-nano-banana-3 on OpenRouter)</label>
 <tr><td colspan=2 align=center>
   <button id="ai-back">&#x2190; Back</button>&nbsp;
   <button id="ai-save">Save</button>`;
@@ -69,6 +70,7 @@ Formulae.AI.providers = (() => {
 				table.querySelector("#ai-apiKey").value = existing?.apiKey || "";
 				table.querySelector("#ai-model").value = existing?.model || "";
 				table.querySelector("#ai-maxTokens").value = existing?.maxTokens ?? 4096;
+				table.querySelector("#ai-imageGen").checked = existing?.imageGeneration ?? false;
 				table.querySelector("#ai-back").onclick = () => resolve(null);
 				table.querySelector("#ai-save").onclick = () => {
 					let connName = table.querySelector("#ai-connName").value.trim();
@@ -81,7 +83,7 @@ Formulae.AI.providers = (() => {
 					if (!baseUrl) { alert("Base URL is required"); return; }
 					if (!apiKey)  { alert("API key is required"); return; }
 					if (!model)   { alert("Model is required"); return; }
-					resolve({ name: connName, baseUrl, apiKey, model, maxTokens });
+					resolve({ name: connName, baseUrl, apiKey, model, maxTokens, imageGeneration: table.querySelector("#ai-imageGen").checked });
 				};
 			});
 		}
@@ -106,11 +108,7 @@ Formulae.AI.providers = (() => {
 			return content;
 		}
 
-		async onPrompt(params, primer, xml, mediaMap, controller, history = []) {
-			let userContent = this._userContent(xml, mediaMap);
-
-			console.log(userContent);
-
+		_headers(params) {
 			let headers = {
 				"Content-Type"  : "application/json",
 				"Authorization" : `Bearer ${params.apiKey}`
@@ -121,49 +119,112 @@ Formulae.AI.providers = (() => {
 				headers["X-OpenRouter-Title"] = "Formulae";             // Optional. Site title for rankings on openrouter.ai. Header values must be ISO-8859-1, so no "ō"
 				headers["X-OpenRouter-Categories"] = "programming-app,general-chat"; // Optional. At most 2 per request, from OpenRouter's fixed list
 			}
+			return headers;
+		}
 
+		// POST to /chat/completions; image output (OpenRouter's "modalities") only
+		// when the connection has Image generation on
+		async _chat(params, messages, controller) {
+			let body = { model: params.model, messages, stream: false, max_tokens: params.maxTokens };
+			if (params.imageGeneration) body.modalities = ["image", "text"];
 			const response = await fetch(params.baseUrl + "/chat/completions", {
 				signal: controller.signal,
 				method: "POST",
-				headers,
-				body: JSON.stringify({
-					model: params.model,
-					messages: [
-						{ role: "system", content: primer      },
-						// media only in user turns; the "media" field itself is not sent
-						...history.map(t => ({ role: t.role, content: t.media ? this._userContent(t.content, t.media) : t.content })),
-						{ role: "user",   content: userContent }
-					],
-					stream: false,
-					max_tokens: params.maxTokens
-				})
+				headers: this._headers(params),
+				body: JSON.stringify(body)
 			});
-			
 			const data = await response.json();
 			console.log(data);
 			if (data.error) {
 				const msg = typeof data.error === 'string' ? data.error : (data.error.message ?? JSON.stringify(data.error));
 				throw new Error(msg);
 			}
-			
+			return data;
+		}
+
+		// Generated images of an answer (OpenRouter: message.images[].image_url.url,
+		// a data: URL in the tests of 2026-12-13; the spec also allows a plain URL)
+		async _images(message, controller) {
+			let images = [];
+			for (let item of message.images ?? []) {
+				let url = item.image_url?.url ?? "";
+				let m = url.match(/^data:([^;,]+);base64,(.*)$/s);
+				if (m) {
+					images.push({ data: m[2], format: m[1] });
+				}
+				else if (/^https?:/.test(url)) {
+					try {
+						let blob = await (await fetch(url, { signal: controller.signal })).blob();
+						let dataUrl = await new Promise((resolve, reject) => {
+							let reader = new FileReader();
+							reader.onload = () => resolve(reader.result);
+							reader.onerror = () => reject(reader.error);
+							reader.readAsDataURL(blob);
+						});
+						images.push({ data: dataUrl.slice(dataUrl.indexOf(",") + 1), format: blob.type || "image/png" });
+					}
+					catch (e) { console.warn(`AI response: generated image could not be downloaded (${e.message})`); }
+				}
+			}
+			return images;
+		}
+
+		_usage(u) {
+			// prompt caching, when the server has it, is automatic
+			return u ? {
+				input:  u.prompt_tokens ?? 0,
+				cached: u.prompt_tokens_details?.cached_tokens ?? 0,
+				output: u.completion_tokens ?? 0
+			} : null;
+		}
+
+		async onPrompt(params, primer, xml, mediaMap, controller, history = []) {
+			let userContent = this._userContent(xml, mediaMap);
+
+			console.log(userContent);
+
+			const data = await this._chat(params, [
+				{ role: "system", content: primer      },
+				// media only in user turns; the "media" field itself is not sent
+				...history.map(t => ({ role: t.role, content: t.media ? this._userContent(t.content, t.media) : t.content })),
+				{ role: "user",   content: userContent }
+			], controller);
+
 			const message = data.choices[0].message;
-			const u = data.usage;
+			let responseMediaMap = {};
+			(await this._images(message, controller)).forEach((media, i) => responseMediaMap[`gen-${i}`] = media);
 
 			return {
+				// null when the answer is only images
 				responseXml: message.content ?? "",
 				// cut off at max_tokens (reasoning counts toward it)
 				truncated: data.choices[0].finish_reason === "length",
-				responseMediaMap: {},
+				responseMediaMap,
 				model: data.model ?? params.model,
 				// reasoning is not standardized among OpenAI-compatible servers
 				reasoning: message.reasoning_content ?? message.reasoning ?? null,
-				// prompt caching, when the server has it, is automatic
-				usage: u ? {
-					input:  u.prompt_tokens ?? 0,
-					cached: u.prompt_tokens_details?.cached_tokens ?? 0,
-					output: u.completion_tokens ?? 0
-				} : null
+				usage: this._usage(data.usage)
 			};
+		}
+
+		// Generates one image from the Prompt attribute of a gen-N placeholder
+		// left without media: a plain chat request, no primer, no history. On
+		// OpenRouter's Gemini image models the answer with the primer drew
+		// nothing in 6 of 6 tries; the plain request drew 2 of 2
+		// (poc/image_converse_openrouter.js, 2026-12-13).
+		canGenerateMedia(params, kind) {
+			return kind === "image" && !!params.imageGeneration;
+		}
+
+		// source: { data, format }, the image to edit, or null
+		async onGenerateMedia(params, kind, prompt, controller, source = null) {
+			if (!this.canGenerateMedia(params, kind)) throw new Error(`Cannot generate ${kind}`);
+			let content = source
+				? [ { type: "image_url", image_url: { url: `data:${source.format};base64,${source.data}` } }, { type: "text", text: prompt } ]
+				: prompt;
+			const data = await this._chat(params, [{ role: "user", content }], controller);
+			let images = await this._images(data.choices?.[0]?.message ?? {}, controller);
+			return { media: images[0] ?? null, usage: this._usage(data.usage) };
 		}
 	}
 	
@@ -299,23 +360,26 @@ Formulae.AI.providers = (() => {
 <tr><td>Connection name<td><input type="text" id="ai-connName" size=40>
 <tr><td>API key<td><input type="password" id="ai-apiKey" size=40>
 <tr><td>Model<td>
-  <input type="text" id="ai-model" size=40 list="ai-gemini-models" placeholder="e.g. gemini-2.5-flash">
+  <input type="text" id="ai-model" size=40 list="ai-gemini-models" placeholder="e.g. gemini-3.8-flash">
   <datalist id="ai-gemini-models">
-    <option value="gemini-2.5-flash">
-    <option value="gemini-2.5-pro">
-    <option value="gemini-2.0-flash">
-    <option value="gemini-2.0-flash-preview-image-generation">
-    <option value="gemini-1.5-pro">
-    <option value="gemini-2.5-flash-image">
+    <option value="gemini-3.8-flash">
+    <option value="gemini-3.6-flash">
+    <option value="gemini-3.5-flash-lite">
+    <option value="gemini-3.1-pro-preview">
+    <option value="gemini-nano-banana-3">
+    <option value="gemini-nano-banana-2.1">
+    <option value="gemini-3.1-flash-image">
+    <option value="gemini-3.1-flash-lite-image">
+    <option value="gemini-3-pro-image">
   </datalist>
-<tr><td>Image generation<td><label><input type="checkbox" id="ai-imageGen"> Enable (requires image-capable model)</label>
+<tr><td>Image generation<td><label><input type="checkbox" id="ai-imageGen"> Enable (requires an image model, e.g. gemini-nano-banana-3)</label>
 <tr><td colspan=2 align=center>
   <button id="ai-back">&#x2190; Back</button>&nbsp;
   <button id="ai-save">Save</button>`;
 				Formulae.setModal(table);
 				table.querySelector("#ai-connName").value = name;
 				table.querySelector("#ai-apiKey").value = existing?.apiKey || "";
-				table.querySelector("#ai-model").value = existing?.model || "gemini-2.5-flash";
+				table.querySelector("#ai-model").value = existing?.model || "gemini-3.8-flash";
 				table.querySelector("#ai-imageGen").checked = existing?.imageGeneration ?? false;
 				table.querySelector("#ai-back").onclick = () => resolve(null);
 				table.querySelector("#ai-save").onclick = () => {
@@ -388,7 +452,7 @@ Formulae.AI.providers = (() => {
 			let responseParts = data.candidates[0].content?.parts ?? [];
 			let xmlParts = [], thoughtParts = [], responseMediaMap = {}, genIdx = 0;
 			for (let part of responseParts) {
-				if (part.thought) { // thought summary, not part of the answer
+				if (part.thought) { // thought summary or interim image, not part of the answer
 					if (part.text) thoughtParts.push(part.text);
 				}
 				else if (part.text) {
@@ -397,7 +461,7 @@ Formulae.AI.providers = (() => {
 				else if (part.inlineData) {
 					responseMediaMap[`gen-${genIdx++}`] = {
 						data:   part.inlineData.data,
-						format: part.inlineData.mime_type
+						format: part.inlineData.mimeType // the REST response is camelCase
 					};
 				}
 			}
@@ -410,8 +474,45 @@ Formulae.AI.providers = (() => {
 				usage: Formulae.AI.googleUsage(data.usageMetadata)
 			};
 		}
+
+		// Generates one media item from a self-contained prompt (the Prompt
+		// attribute of a gen-N placeholder left without media). A plain request:
+		// no primer, no history. With the primer, image models often write the
+		// XML and draw nothing; a plain request draws reliably (poc test bench,
+		// image_converse_google.js). Only images for now; audio would need its
+		// own generator model (speech, music).
+		canGenerateMedia(params, kind) {
+			return kind === "image" && !!params.imageGeneration;
+		}
+
+		// source: { data, format }, the image to edit, or null
+		async onGenerateMedia(params, kind, prompt, controller, source = null) {
+			if (!this.canGenerateMedia(params, kind)) throw new Error(`Cannot generate ${kind}`);
+			let parts = source
+				? [ { inline_data: { mime_type: source.format, data: source.data } }, { text: prompt } ]
+				: [ { text: prompt } ];
+			const response = await fetch(
+				`https://generativelanguage.googleapis.com/v1beta/models/${params.model}:generateContent?key=${params.apiKey}`,
+				{
+					signal: controller.signal,
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: JSON.stringify({
+						contents: [{ role: "user", parts }],
+						generationConfig: { responseModalities: ["TEXT", "IMAGE"] }
+					})
+				}
+			);
+			const data = await response.json();
+			if (data.error) throw new Error(data.error.message);
+			let part = (data.candidates?.[0]?.content?.parts ?? []).find(p => p.inlineData && !p.thought);
+			return {
+				media: part ? { data: part.inlineData.data, format: part.inlineData.mimeType } : null,
+				usage: Formulae.AI.googleUsage(data.usageMetadata)
+			};
+		}
 	}
-	
+
 	return [
 		new OpenAICompatibleProvider(),
 		new AnthropicProvider(),
