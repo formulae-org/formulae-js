@@ -118,6 +118,10 @@ Celestial map:
 
 ![](https://github.com/formulae-org/.github/blob/main/images/celestial_map.png)
 
+A typical calculus problem for the first year of university/college:
+
+![](https://github.com/formulae-org/.github/blob/main/images/calculus_cone.png)
+
 The context is not only text: here each prompt changes the drawing produced by the previous answer:
 
 ![](https://github.com/formulae-org/.github/blob/main/images/context_drawings.png)
