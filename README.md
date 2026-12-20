@@ -128,7 +128,7 @@ The context is not only text: here each prompt changes the drawing produced by t
 
 #### Image recognition
 
-The following prompts require a model able to interpret images:
+The following prompt require a model able to interpret images:
 
 ![](https://github.com/formulae-org/.github/blob/main/images/image_mario.png)
 
@@ -138,13 +138,15 @@ Prompt can mix images with other kind of expressions:
 
 #### Image generation:
 
+The following prompt require a model able to generate images:
+
 ![](https://github.com/formulae-org/.github/blob/main/images/image_generation.png)
 
-#### Imgage edition:
+#### Image edition:
 
 ![](https://github.com/formulae-org/.github/blob/main/images/image_edit.png)
 
-#### Audio recognition
+#### Audio
 
 Fōrmulæ supports audio expressions. They are shown as icons. In the notebook they are actionable in order to be played.
 
