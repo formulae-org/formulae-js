@@ -143,3 +143,7 @@ Fōrmulæ supports audio expressions. They are shown as icons. In the notebook t
 Audio expressions can be anywhere in both the prompt and the answer.
 
 ![](https://github.com/formulae-org/.github/blob/main/images/audio_table.png)
+
+#### Image generation:
+
+![](https://github.com/formulae-org/.github/blob/main/images/image_generation.png)
