@@ -144,6 +144,7 @@ The following prompt require a model able to generate images:
 
 #### Image edition:
 
+Credit: Twohy, D. (Director). (2004). *The Chronicles of Riddick* [Film]. Universal Pictures.
 ![](https://github.com/formulae-org/.github/blob/main/images/image_edit.png)
 
 #### Audio
