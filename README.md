@@ -136,6 +136,14 @@ Prompt can mix images with other kind of expressions:
 
 ![](https://github.com/formulae-org/.github/blob/main/images/image_spot_differences.png)
 
+#### Image generation:
+
+![](https://github.com/formulae-org/.github/blob/main/images/image_generation.png)
+
+#### Imgage edition:
+
+![](https://github.com/formulae-org/.github/blob/main/images/image_edit.png)
+
 #### Audio recognition
 
 Fōrmulæ supports audio expressions. They are shown as icons. In the notebook they are actionable in order to be played.
@@ -143,7 +151,3 @@ Fōrmulæ supports audio expressions. They are shown as icons. In the notebook t
 Audio expressions can be anywhere in both the prompt and the answer.
 
 ![](https://github.com/formulae-org/.github/blob/main/images/audio_table.png)
-
-#### Image generation:
-
-![](https://github.com/formulae-org/.github/blob/main/images/image_generation.png)
