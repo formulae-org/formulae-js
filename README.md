@@ -128,7 +128,7 @@ The context is not only text: here each prompt changes the drawing produced by t
 
 #### Image recognition
 
-The following prompt require a model able to interpret images:
+The following prompt requires a model able to interpret images:
 
 ![](https://github.com/formulae-org/.github/blob/main/images/image_mario.png)
 
@@ -138,7 +138,7 @@ Prompt can mix images with other kind of expressions:
 
 #### Image generation:
 
-The following prompt require a model able to generate images:
+The following prompt requires a model able to generate images:
 
 ![](https://github.com/formulae-org/.github/blob/main/images/image_generation.png)
 
