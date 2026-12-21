@@ -1586,6 +1586,12 @@ Older media may no longer be attached: it then appears as `MediaRef="omitted"`. 
 <expression tag="Graphics.RasterGraphics" MediaRef="gen-0" Source="hist-0" Edit="Make it bluer" Prompt="A photograph of a tabby cat sitting on a weathered wooden deck, garden in the background, cool blue tones overall"/>
 ```
 
+To make an image from several images (e.g. "replace the man in A with the man from B, wearing the shirt from C"), `Source` lists their `MediaRef`s separated by spaces: first the image to change, then the images used as references. The generator receives all of them, each labelled with its `MediaRef`, but not the user's names for them (A, B, C), so in this case `Edit` names the images by their `MediaRef`:
+
+```xml
+<expression tag="Graphics.RasterGraphics" MediaRef="gen-0" Source="media-0 media-1 media-2" Edit="Replace the man in media-0 with the man from media-1, wearing the shirt from media-2. Keep everything else in media-0 unchanged." Prompt="A photograph of a young man with curly red hair, wearing a green plaid flannel shirt and jeans, standing on a city street at sunset"/>
+```
+
 The `Prompt` is still required and still describes the whole changed image, not only the change (start from the earlier image's `Description` and from what you see in it): it becomes the new image's description, and it is used to draw the image from scratch if the source image is no longer attached.
 
 **AI-generated images in a response** — for each new image, place a placeholder expression in the XML, using sequential identifiers starting from `gen-0`, and give it a `Prompt` attribute:
@@ -1678,7 +1684,7 @@ Unlike `Graphics.RasterGraphics`, a `Graphics.VectorGraphics` never uses `MediaR
 
 | Tag | Description | Number of subexpressions | Description of subexpressions | Serialized attributes |
 | --- | --- | --- | --- | --- |
-| `Graphics.RasterGraphics` | Represents a raster (bitmap) graphics | Zero | | "MediaRef": identifier referencing the media content passed natively via the API (e.g., "media-0" for input media, "hist-0" for media of earlier messages, "gen-0" for AI-generated media); "Prompt": for AI-generated media only, a self-contained description of the image to generate; "Source" and "Edit": for a generated image that changes an earlier one, the `MediaRef` of that image and the change as an instruction; "Description": optional, a description of an existing image (e.g. the prompt it was generated from); on new images write `Prompt`, not `Description` |
+| `Graphics.RasterGraphics` | Represents a raster (bitmap) graphics | Zero | | "MediaRef": identifier referencing the media content passed natively via the API (e.g., "media-0" for input media, "hist-0" for media of earlier messages, "gen-0" for AI-generated media); "Prompt": for AI-generated media only, a self-contained description of the image to generate; "Source" and "Edit": for a generated image that changes an earlier one, the `MediaRef` of that image (followed by the `MediaRef`s of reference images, if any, separated by spaces) and the change as an instruction; "Description": optional, a description of an existing image (e.g. the prompt it was generated from); on new images write `Prompt`, not `Description` |
 
 Use the media mechanism above for both reading and generating a raster image. Reserve raster for genuinely photographic or naturalistic content — a real scene, object, or subject, rendered the way a camera would capture it.
 

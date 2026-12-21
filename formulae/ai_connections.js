@@ -275,6 +275,14 @@ Formulae.AI.reinsertMedia = function(xmlString, mediaMap) {
 // wording matters: a description of the result recolored only the cat, "Make
 // it bluer" tinted the whole picture. If the source image was not sent
 // (omitted), the image is drawn from its Prompt alone.
+//
+// Source may list several MediaRefs ("media-0 media-1 media-2"): the first is
+// the image to change, the others are references (a person, a shirt, ...),
+// and Edit names them by MediaRef. All of them are sent, each labelled
+// (poc/image_compose_google.js, 2026-12-20: with all three images the
+// composition was right; with only the first, the man and the shirt were
+// invented). A missing reference is skipped; a missing first image means the
+// image is drawn from its Prompt.
 Formulae.AI._generateMissingMedia = async function(info, responseXml, mediaMap, controller, usage, sentMedia = {}) {
 	if (!responseXml?.includes("gen-") || typeof info.provider.onGenerateMedia !== "function") return usage;
 	let params = info.connection.parameters;
@@ -287,17 +295,25 @@ Formulae.AI._generateMissingMedia = async function(info, responseXml, mediaMap, 
 		let prompt = el.getAttribute("Prompt")?.trim();
 		if (!prompt) { console.warn(`AI response: ${ref} has no Prompt, cannot be generated`); return; }
 		if (!info.provider.canGenerateMedia(params, kind)) { console.warn(`AI response: this connection cannot generate ${kind} (${ref})`); return; }
-		let sourceRef = el.getAttribute("Source")?.trim();
-		let source = sourceRef ? sentMedia[sourceRef] ?? null : null;
-		if (sourceRef && !source) console.warn(`AI response: ${ref} edits ${sourceRef}, which was not sent; drawn from its Prompt`);
+		let sourceRefs = (el.getAttribute("Source") ?? "").trim().split(/\s+/).filter(r => r);
+		let sources = [];
+		if (sourceRefs.length > 0) {
+			if (!sentMedia[sourceRefs[0]]) console.warn(`AI response: ${ref} edits ${sourceRefs[0]}, which was not sent; drawn from its Prompt`);
+			else sourceRefs.forEach(r => {
+				if (sentMedia[r]) sources.push({ ref: r, ...sentMedia[r] });
+				else console.warn(`AI response: ${ref} uses ${r} as a reference, which was not sent; skipped`);
+			});
+		}
 		let edit = el.getAttribute("Edit")?.trim();
-		let text = !source ? prompt : edit || `Edit this image so that it matches: ${prompt}. Keep everything else (composition, pose, background, framing) unchanged.`;
-		jobs.push({ ref, kind, text, source, sourceRef: source ? sourceRef : null });
+		let text = sources.length === 0 ? prompt : edit || (sources.length === 1
+			? `Edit this image so that it matches: ${prompt}. Keep everything else (composition, pose, background, framing) unchanged.`
+			: `Edit ${sources[0].ref}, using the other images as references, so that it matches: ${prompt}. Keep everything else in ${sources[0].ref} (composition, pose, background, framing) unchanged.`);
+		jobs.push({ ref, kind, text, sources });
 	});
 	if (jobs.length === 0) return usage;
 
 	let start = performance.now();
-	let results = await Promise.allSettled(jobs.map(job => info.provider.onGenerateMedia(params, job.kind, job.text, controller, job.source)));
+	let results = await Promise.allSettled(jobs.map(job => info.provider.onGenerateMedia(params, job.kind, job.text, controller, job.sources)));
 	results.forEach((result, i) => {
 		let job = jobs[i];
 		if (result.status === "rejected") {
@@ -309,7 +325,7 @@ Formulae.AI._generateMissingMedia = async function(info, responseXml, mediaMap, 
 		if (media) mediaMap[job.ref] = media;
 		else console.warn(`AI response: generating ${job.ref} returned no ${job.kind}`);
 	});
-	console.info(`AI response: ${jobs.length} placeholder(s) generated from their Prompt in ${((performance.now() - start) / 1000).toFixed(1)} s:`, jobs.map(j => `${j.ref}${j.sourceRef ? ` (edit of ${j.sourceRef})` : ""} ${mediaMap[j.ref] ? "ok" : "failed"}`).join(", "));
+	console.info(`AI response: ${jobs.length} placeholder(s) generated from their Prompt in ${((performance.now() - start) / 1000).toFixed(1)} s:`, jobs.map(j => `${j.ref}${j.sources.length > 0 ? ` (edit of ${j.sources[0].ref}${j.sources.length > 1 ? " + " + j.sources.slice(1).map(s => s.ref).join(", ") : ""})` : ""} ${mediaMap[j.ref] ? "ok" : "failed"}`).join(", "));
 	return usage;
 };
 

@@ -216,12 +216,17 @@ Formulae.AI.providers = (() => {
 			return kind === "image" && !!params.imageGeneration;
 		}
 
-		// source: { data, format }, the image to edit, or null
-		async onGenerateMedia(params, kind, prompt, controller, source = null) {
+		// sources: [{ ref, data, format }], the image to edit first, then references;
+		// with several, each is labelled with its MediaRef (the prompt names them)
+		async onGenerateMedia(params, kind, prompt, controller, sources = []) {
 			if (!this.canGenerateMedia(params, kind)) throw new Error(`Cannot generate ${kind}`);
-			let content = source
-				? [ { type: "image_url", image_url: { url: `data:${source.format};base64,${source.data}` } }, { type: "text", text: prompt } ]
-				: prompt;
+			let content = sources.length === 0 ? prompt : [
+				...sources.flatMap(s => [
+					...(sources.length > 1 ? [ { type: "text", text: `[MediaRef: ${s.ref}]` } ] : []),
+					{ type: "image_url", image_url: { url: `data:${s.format};base64,${s.data}` } }
+				]),
+				{ type: "text", text: prompt }
+			];
 			const data = await this._chat(params, [{ role: "user", content }], controller);
 			let images = await this._images(data.choices?.[0]?.message ?? {}, controller);
 			return { media: images[0] ?? null, usage: this._usage(data.usage) };
@@ -485,12 +490,17 @@ Formulae.AI.providers = (() => {
 			return kind === "image" && !!params.imageGeneration;
 		}
 
-		// source: { data, format }, the image to edit, or null
-		async onGenerateMedia(params, kind, prompt, controller, source = null) {
+		// sources: [{ ref, data, format }], the image to edit first, then references;
+		// with several, each is labelled with its MediaRef (the prompt names them)
+		async onGenerateMedia(params, kind, prompt, controller, sources = []) {
 			if (!this.canGenerateMedia(params, kind)) throw new Error(`Cannot generate ${kind}`);
-			let parts = source
-				? [ { inline_data: { mime_type: source.format, data: source.data } }, { text: prompt } ]
-				: [ { text: prompt } ];
+			let parts = [
+				...sources.flatMap(s => [
+					...(sources.length > 1 ? [ { text: `[MediaRef: ${s.ref}]` } ] : []),
+					{ inline_data: { mime_type: s.format, data: s.data } }
+				]),
+				{ text: prompt }
+			];
 			const response = await fetch(
 				`https://generativelanguage.googleapis.com/v1beta/models/${params.model}:generateContent?key=${params.apiKey}`,
 				{
