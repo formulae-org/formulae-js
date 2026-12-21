@@ -147,6 +147,10 @@ The following prompt require a model able to generate images:
 Credit: Twohy, D. (Director). (2004). *The Chronicles of Riddick* [Film]. Universal Pictures.
 ![](https://github.com/formulae-org/.github/blob/main/images/image_edit.png)
 
+#### Image composition:
+
+![](https://github.com/formulae-org/.github/blob/main/images/image_composition.png)
+
 #### Audio
 
 Fōrmulæ supports audio expressions. They are shown as icons. In the notebook they are actionable in order to be played.
