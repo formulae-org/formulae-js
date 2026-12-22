@@ -17,7 +17,7 @@ This repository is the **main program** — the part that is always present, wha
 ## The three modes
 
 - **Compose** — present expressions: paragraphs, tables, equations, images, links, colors and lists. Because composing and computing share the same expressions, one file is both a runnable program and a formatted, human-readable document.
-- **Converse** — send an expression to an AI model as a prompt. The model replies with a Fōrmulæ expression that renders in place, so equations, tables, code and inline images can appear in both the prompt and the response. Seet the [AI Converse demo](https://formulae.org/?script=examples/AI%20converse).
+- **Converse** — send an expression to an AI model as a prompt. The model replies with a Fōrmulæ expression that renders in place, so equations, tables, code and inline images can appear in both the prompt and the response. See the [AI Converse demo](https://formulae.org/?script=examples/AI%20converse).
 - **Compute** — evaluate expressions: arithmetic, symbolic algebra, logic, lists, strings, control flow, and more.
 
 ## Packages
@@ -38,123 +38,134 @@ The easiest way to use Fōrmulæ is at [formulae.org](https://formulae.org). The
 
 ## Examples
 
-#### Response with a table:
+Each screenshot below comes from a Fōrmulæ notebook in Converse mode. Rows with a **light-blue** background are prompts written by the user; rows with a **gray** background are the AI model's answers. Both are Fōrmulæ expressions: a table in an answer is a real table, a formula is a real formula and a drawing is a real drawing, all rendered by Fōrmulæ rather than pasted in as pictures or Markdown. You can try it at [formulae.org](https://formulae.org).
+
+#### Tables
+
+Ask for a table and the answer is a real table expression, not text arranged to look like one. Writing systems of every kind sit side by side in its cells.
 
 ![](https://github.com/formulae-org/.github/blob/main/images/ai.png)
 
-#### Asking the AI ​​model to format its own response:
+#### Formatting as part of the answer
+
+Formatting belongs to the answer, so the model can use it to carry meaning. Here each color name is written in its own color:
 
 ![](https://github.com/formulae-org/.github/blob/main/images/array_colors.png)
 
+…and here the name of each number is printed at a font size equal to the number:
+
 ![](https://github.com/formulae-org/.github/blob/main/images/progressive_formatting.png)
 
-#### Diagram with hyperlinks:
+#### Keycaps
 
-The following is just a non-interactive image, very compressed because of its size. Click to enlarge.
-
-![](https://github.com/formulae-org/.github/blob/main/images/elementary_particles.png)
-
-In the Fōrmulæ notebook hyperlinks are real, they open a new tab in your browser with the required web address.
-
-#### Context
-
-A prompt is sent together with the earlier prompts and answers above it, so it can refer to them:
-
-![](https://github.com/formulae-org/.github/blob/main/images/context_text.png)
-
-#### Keycaps:
+Fōrmulæ has an expression for keyboard keys, and the model uses it without being asked: the shortcuts in this table are drawn as keycaps, not written as "Ctrl+X".
 
 ![](https://github.com/formulae-org/.github/blob/main/images/cut_copy_paste.png)
 
+#### Diagrams with hyperlinks
+
+A tree diagram of the elementary particles in which every label is also a link to its Wikipedia article. In Fōrmulæ the links work: clicking one opens the article in a new browser tab. The screenshot is wide, so GitHub shrinks it; click it to see it at full size.
+
+![](https://github.com/formulae-org/.github/blob/main/images/elementary_particles.png)
+
 #### Mathematics
 
-A mathematical proof:
+Mathematical notation is native to Fōrmulæ, so the model answers in real formulas, not LaTeX source or plain-text approximations. A proof by mathematical induction, with the formulas set inside the running text:
 
 ![](https://github.com/formulae-org/.github/blob/main/images/math_induction.png)
 
-Creating a cheatsheet of formulas:
+A cheat sheet of common integrals, laid out as a table of formulas:
 
 ![](https://github.com/formulae-org/.github/blob/main/images/integrals.png)
 
-#### Generation of drawings:
-
-When the requested drawings are simple (consisting of a few, simple graphic primitives), the model chooses to build SVG, which is a image format based in text, so a model able to generate images is **not** required:
-
-![](https://github.com/formulae-org/.github/blob/main/images/yin_yang.png)
-
-Drawings can be anywhere:
-
-![](https://github.com/formulae-org/.github/blob/main/images/polygons.png)
-
-Moiré patterns:
-
-![](https://github.com/formulae-org/.github/blob/main/images/moire.png)
-
-Feynman diagram:
-
-![](https://github.com/formulae-org/.github/blob/main/images/feynman.png)
-
-Divisor lattice:
-
-![](https://github.com/formulae-org/.github/blob/main/images/lattice.png)
-
-Truchet tiles:
-
-![](https://github.com/formulae-org/.github/blob/main/images/truchet.png)
-
-Metro map:
-
-![](https://github.com/formulae-org/.github/blob/main/images/metro_map.png)
-
-Pentagram construction by compass and straightedge
-
-![](https://github.com/formulae-org/.github/blob/main/images/pentagram.png)
-
-Music sheet from a song:
-
-![](https://github.com/formulae-org/.github/blob/main/images/music_sheet.png)
-
-Celestial map:
-
-![](https://github.com/formulae-org/.github/blob/main/images/celestial_map.png)
-
-A typical calculus problem for the first year of university/college:
+A classic first-year calculus problem: what sector should be cut from a disc to make the cone of largest volume? The answer is a full derivation, with drawings of the disc and the cone where they help:
 
 ![](https://github.com/formulae-org/.github/blob/main/images/calculus_cone.png)
 
-The context is not only text: here each prompt changes the drawing produced by the previous answer:
+#### Drawings
+
+When a drawing is made of simple shapes, the model writes it as SVG, a text-based vector image format, so no image-generation model is needed. A simple symbol:
+
+![](https://github.com/formulae-org/.github/blob/main/images/yin_yang.png)
+
+Drawings can appear anywhere in an answer, for example in the cells of a table:
+
+![](https://github.com/formulae-org/.github/blob/main/images/polygons.png)
+
+A moiré pattern, made of two overlapping sets of concentric circles:
+
+![](https://github.com/formulae-org/.github/blob/main/images/moire.png)
+
+A Feynman diagram for electron–electron scattering:
+
+![](https://github.com/formulae-org/.github/blob/main/images/feynman.png)
+
+The Hasse diagram of the divisors of 60:
+
+![](https://github.com/formulae-org/.github/blob/main/images/lattice.png)
+
+Truchet tiles in a random arrangement, followed by the model's own account of how it built them:
+
+![](https://github.com/formulae-org/.github/blob/main/images/truchet.png)
+
+A transit map for an invented city, with labels placed so that none of them overlap:
+
+![](https://github.com/formulae-org/.github/blob/main/images/metro_map.png)
+
+A pentagram constructed with compass and straightedge: the numbered steps, then the figure with the construction arcs left visible:
+
+![](https://github.com/formulae-org/.github/blob/main/images/pentagram.png)
+
+Sheet music for the opening notes of the Super Mario Bros. theme, with clef, time signature, rests and an accidental, on an aged-paper background:
+
+![](https://github.com/formulae-org/.github/blob/main/images/music_sheet.png)
+
+The night sky over London on 9 December 2026 at 21:00, with the main constellations and planets, followed by notes on where to find each one:
+
+![](https://github.com/formulae-org/.github/blob/main/images/celestial_map.png)
+
+#### Context
+
+Each prompt is sent together with all the prompts and answers above it, so a follow-up such as "How is it pronounced?" needs no restating:
+
+![](https://github.com/formulae-org/.github/blob/main/images/context_text.png)
+
+The context is not only text. Here each prompt changes the drawing produced by the previous answer:
 
 ![](https://github.com/formulae-org/.github/blob/main/images/context_drawings.png)
 
-#### Image recognition
+#### Images in the prompt
 
-The following prompt requires a model able to interpret images:
+With a model that can read images, a prompt can include pictures. Here the model names the characters in an image and says what species each one is:
 
 ![](https://github.com/formulae-org/.github/blob/main/images/image_mario.png)
 
-Prompt can mix images with other kind of expressions:
+Images mix freely with text in the same prompt. Two pictures go in, and the answer lists the differences between them:
 
 ![](https://github.com/formulae-org/.github/blob/main/images/image_spot_differences.png)
 
-#### Image generation:
+#### Image generation
 
-The following prompt requires a model able to generate images:
+With a model that can generate images, the answer itself can be an image:
 
 ![](https://github.com/formulae-org/.github/blob/main/images/image_generation.png)
 
-#### Image edition:
+#### Image editing
 
-Credit: Twohy, D. (Director). (2004). *The Chronicles of Riddick* [Film]. Universal Pictures.
+An image can be both the input and the output. This prompt gives a film still and asks the model to replace one actor with Albert Einstein and to remove a person in the background, leaving everything else unchanged:
+
 ![](https://github.com/formulae-org/.github/blob/main/images/image_edit.png)
 
-#### Image composition:
+*Source image: Twohy, D. (Director). (2004).* The Chronicles of Riddick *[Film]. Universal Pictures.*
+
+#### Combining images
+
+A prompt can include several images, and the answer can combine them. Here the man in one photo is dressed in the outfit from another:
 
 ![](https://github.com/formulae-org/.github/blob/main/images/image_composition.png)
 
 #### Audio
 
-Fōrmulæ supports audio expressions. They are shown as icons. In the notebook they are actionable in order to be played.
-
-Audio expressions can be anywhere in both the prompt and the answer.
+Audio clips are Fōrmulæ expressions too. They appear as icons, can be played from the notebook, and can go anywhere an expression can, including inside a table. Here the model replaces each clip with its transcription:
 
 ![](https://github.com/formulae-org/.github/blob/main/images/audio_table.png)
