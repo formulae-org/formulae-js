@@ -146,6 +146,11 @@ Images mix freely with text in the same prompt. Two pictures go in, and the answ
 
 #### Image generation
 
+> [!CAUTION]
+> **Use these capabilities responsibly.** This example and the next two create and alter pictures. The same features can be misused to fabricate news, to show real people saying or doing things they never said or did, or to pass off invented images as genuine. Fōrmulæ adds no content filter of its own: it sends your prompt to the AI provider you have configured, whose terms of use and safeguards apply, and what you create and share is your responsibility. Do not use it to deceive, defame or harass anyone, and say clearly that an image was generated or altered by AI whenever you publish it.
+>
+> The editing example below places Albert Einstein in a scene from a film. It is a deliberately obvious illustration of the feature, and exactly the kind of image that must never be presented as real.
+
 With a model that can generate images, the answer itself can be an image:
 
 ![](https://github.com/formulae-org/.github/blob/main/images/image_generation.png)
