@@ -46,8 +46,37 @@ Formulae.AI.providers = (() => {
 		return map[mimeType.toLowerCase()] ?? mimeType.split("/")[1];
 	}
 	
+	// Image output of an OpenAI-compatible connection: "none" (a text model),
+	// "answer" (the model writes text and images: OpenRouter's "modalities"),
+	// "images" (an image-only model, OpenRouter's Images API: it can only be the
+	// Images connection, never Main). Connections saved before the option had an
+	// imageGeneration checkbox, which meant "answer".
+	const imageOutputOf = params => params.imageOutput ?? (params.imageGeneration ? "answer" : "none");
+
+	// The size an image generator is asked for. size (Formulae.AI._requestedSize)
+	// is { width, height, ratio }, { aspectRatio, ratio }, or null. Image APIs
+	// mostly take an aspect ratio, from a fixed list, and a size tier (1K, 2K,
+	// 4K) instead of pixels; _fitMedia makes the size exact afterwards.
+	const ASPECT_RATIOS = [ "1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9" ];
+	const nearestAspectRatio = ratio => {
+		let distance = ar => { let [ a, b ] = ar.split(":").map(Number); return Math.abs(Math.log(a / b / ratio)); };
+		return ASPECT_RATIOS.reduce((best, ar) => distance(ar) < distance(best) ? ar : best);
+	};
+	// the tier of the larger side; null for 1K, the default, which is not sent
+	// (older models may reject the parameter)
+	const imageTier = size => {
+		if (!size?.width) return null;
+		let side = Math.max(size.width, size.height);
+		return side <= 1024 ? null : side <= 2048 ? "2K" : "4K";
+	};
+
 	class OpenAICompatibleProvider {
 		getProviderName() { return "OpenAI-compatible"; }
+
+		// whether the connection can be the Main connection (write the answer)
+		canAnswer(params) {
+			return imageOutputOf(params) !== "images";
+		}
 		
 		configure(existing, name = "", connId = null) {
 			return new Promise(resolve => {
@@ -60,7 +89,11 @@ Formulae.AI.providers = (() => {
 <tr><td>API key<td><input type="password" id="ai-apiKey" size=40>
 <tr><td>Model<td><input type="text" id="ai-model" size=40 placeholder="e.g. openai/gpt-4o">
 <tr><td>Max tokens<td><input type="number" id="ai-maxTokens" size=10 value="4096">
-<tr><td>Image generation<td><label><input type="checkbox" id="ai-imageGen"> Enable (requires an image model, e.g. google/gemini-nano-banana-3 on OpenRouter)</label>
+<tr><td>Image output<td><select id="ai-imageOutput">
+  <option value="none">None (a text model)</option>
+  <option value="answer">In the answer (a model that writes text and images, e.g. google/gemini-nano-banana-3 on OpenRouter)</option>
+  <option value="images">Images only, OpenRouter Images API (e.g. meta/muse-image-2): usable only as the Images connection</option>
+</select>
 <tr><td colspan=2 align=center>
   <button id="ai-back">&#x2190; Back</button>&nbsp;
   <button id="ai-save">Save</button>`;
@@ -70,7 +103,7 @@ Formulae.AI.providers = (() => {
 				table.querySelector("#ai-apiKey").value = existing?.apiKey || "";
 				table.querySelector("#ai-model").value = existing?.model || "";
 				table.querySelector("#ai-maxTokens").value = existing?.maxTokens ?? 4096;
-				table.querySelector("#ai-imageGen").checked = existing?.imageGeneration ?? false;
+				table.querySelector("#ai-imageOutput").value = existing ? imageOutputOf(existing) : "none";
 				table.querySelector("#ai-back").onclick = () => resolve(null);
 				table.querySelector("#ai-save").onclick = () => {
 					let connName = table.querySelector("#ai-connName").value.trim();
@@ -83,7 +116,7 @@ Formulae.AI.providers = (() => {
 					if (!baseUrl) { alert("Base URL is required"); return; }
 					if (!apiKey)  { alert("API key is required"); return; }
 					if (!model)   { alert("Model is required"); return; }
-					resolve({ name: connName, baseUrl, apiKey, model, maxTokens, imageGeneration: table.querySelector("#ai-imageGen").checked });
+					resolve({ name: connName, baseUrl, apiKey, model, maxTokens, imageOutput: table.querySelector("#ai-imageOutput").value });
 				};
 			});
 		}
@@ -124,9 +157,9 @@ Formulae.AI.providers = (() => {
 
 		// POST to /chat/completions; image output (OpenRouter's "modalities") only
 		// when the connection has Image generation on
-		async _chat(params, messages, controller) {
-			let body = { model: params.model, messages, stream: false, max_tokens: params.maxTokens };
-			if (params.imageGeneration) body.modalities = ["image", "text"];
+		async _chat(params, messages, controller, extra = {}) {
+			let body = { model: params.model, messages, stream: false, max_tokens: params.maxTokens, ...extra };
+			if (imageOutputOf(params) === "answer") body.modalities = ["image", "text"];
 			const response = await fetch(params.baseUrl + "/chat/completions", {
 				signal: controller.signal,
 				method: "POST",
@@ -179,6 +212,7 @@ Formulae.AI.providers = (() => {
 		}
 
 		async onPrompt(params, primer, xml, mediaMap, controller, history = []) {
+			if (!this.canAnswer(params)) throw new Error("This connection only generates images (Image output: Images only); it cannot be the Main connection. Select it as the Images connection instead.");
 			let userContent = this._userContent(xml, mediaMap);
 
 			console.log(userContent);
@@ -213,13 +247,17 @@ Formulae.AI.providers = (() => {
 		// nothing in 6 of 6 tries; the plain request drew 2 of 2
 		// (poc/image_converse_openrouter.js, 2026-12-13).
 		canGenerateMedia(params, kind) {
-			return kind === "image" && !!params.imageGeneration;
+			return kind === "image" && imageOutputOf(params) !== "none";
 		}
 
 		// sources: [{ ref, data, format }], the image to edit first, then references;
-		// with several, each is labelled with its MediaRef (the prompt names them)
-		async onGenerateMedia(params, kind, prompt, controller, sources = []) {
+		// with several, each is labelled with its MediaRef (the prompt names them).
+		// size: a shape only goes as image_config.aspect_ratio; a size in pixels
+		// only as text, already in the prompt (see the Gemini provider; OpenRouter
+		// chat not benched)
+		async onGenerateMedia(params, kind, prompt, controller, sources = [], size = null) {
 			if (!this.canGenerateMedia(params, kind)) throw new Error(`Cannot generate ${kind}`);
+			if (imageOutputOf(params) === "images") return this._imagesApi(params, prompt, controller, sources, size);
 			let content = sources.length === 0 ? prompt : [
 				...sources.flatMap(s => [
 					...(sources.length > 1 ? [ { type: "text", text: `[MediaRef: ${s.ref}]` } ] : []),
@@ -227,9 +265,64 @@ Formulae.AI.providers = (() => {
 				]),
 				{ type: "text", text: prompt }
 			];
-			const data = await this._chat(params, [{ role: "user", content }], controller);
+			let extra = {};
+			if (size && !size.width) extra.image_config = { aspect_ratio: nearestAspectRatio(size.ratio) };
+			const data = await this._chat(params, [{ role: "user", content }], controller, extra);
 			let images = await this._images(data.choices?.[0]?.message ?? {}, controller);
 			return { media: images[0] ?? null, usage: this._usage(data.usage) };
+		}
+
+		// OpenRouter's Images API (POST /images), for image-only models
+		// (poc/images_api_openrouter.js, 2026-12-25: meta/muse-image-2, new images
+		// and edits with one or three sources, WebP output). input_references is a
+		// plain list of images, with no text between them, so the MediaRef labels
+		// become one line at the start of the prompt.
+		//
+		// A size in pixels is sent as size="WxH" (Muse Image 2 honored it
+		// exactly, poc/image_size.js, 2026-12-26); since some providers reject
+		// pixels, a rejected request is retried once with aspect_ratio and
+		// resolution. A shape only is sent as aspect_ratio.
+		async _imagesApi(params, prompt, controller, sources, size = null) {
+			let body = { model: params.model, prompt };
+			if (sources.length > 0) {
+				body.input_references = sources.map(s => ({ type: "image_url", image_url: { url: `data:${s.format};base64,${s.data}` } }));
+				if (sources.length > 1) body.prompt = `The images are, in order: ${sources.map(s => s.ref).join(", ")}. ${prompt}`;
+			}
+			if (size?.width) body.size = `${size.width}x${size.height}`;
+			else if (size)   body.aspect_ratio = nearestAspectRatio(size.ratio);
+			const post = async body => {
+				const response = await fetch(params.baseUrl + "/images", {
+					signal: controller.signal,
+					method: "POST",
+					headers: this._headers(params),
+					body: JSON.stringify(body)
+				});
+				return response.json();
+			};
+			let data = await post(body);
+			if (data.error && body.size) {
+				console.info(`AI images: size ${body.size} rejected (${data.error.message ?? data.error}), retried with aspect_ratio`);
+				let { size: _, ...rest } = body;
+				rest.aspect_ratio = nearestAspectRatio(size.ratio);
+				rest.resolution = imageTier(size) ?? "1K";
+				data = await post(rest);
+			}
+			if (data.error) {
+				const msg = typeof data.error === 'string' ? data.error : (data.error.message ?? JSON.stringify(data.error));
+				throw new Error(msg);
+			}
+			let item = data.data?.[0];
+			let media = null;
+			if (item?.b64_json) {
+				media = { data: item.b64_json, format: item.media_type ?? "image/png" };
+			}
+			else if (item?.url) {
+				let [ downloaded ] = await this._images({ images: [ { image_url: { url: item.url } } ] }, controller);
+				media = downloaded ?? null;
+			}
+			let usage = this._usage(data.usage);
+			if (usage && data.usage.cost != null) usage.cost = data.usage.cost;
+			return { media, usage };
 		}
 	}
 	
@@ -491,9 +584,16 @@ Formulae.AI.providers = (() => {
 		}
 
 		// sources: [{ ref, data, format }], the image to edit first, then references;
-		// with several, each is labelled with its MediaRef (the prompt names them)
-		async onGenerateMedia(params, kind, prompt, controller, sources = []) {
+		// with several, each is labelled with its MediaRef (the prompt names them).
+		// size: a shape only goes as imageConfig.aspectRatio; a size in pixels
+		// only as text, already in the prompt, with no imageConfig, which
+		// overrides the text (poc/image_size.js, 2026-12-26,
+		// gemini-nano-banana-3: "must be 800 × 600 pixels" alone gave 800 × 600;
+		// with aspectRatio 4:3 it gave 1152 × 864)
+		async onGenerateMedia(params, kind, prompt, controller, sources = [], size = null) {
 			if (!this.canGenerateMedia(params, kind)) throw new Error(`Cannot generate ${kind}`);
+			let generationConfig = { responseModalities: ["TEXT", "IMAGE"] };
+			if (size && !size.width) generationConfig.imageConfig = { aspectRatio: nearestAspectRatio(size.ratio) };
 			let parts = [
 				...sources.flatMap(s => [
 					...(sources.length > 1 ? [ { text: `[MediaRef: ${s.ref}]` } ] : []),
@@ -509,7 +609,7 @@ Formulae.AI.providers = (() => {
 					headers: { "Content-Type": "application/json" },
 					body: JSON.stringify({
 						contents: [{ role: "user", parts }],
-						generationConfig: { responseModalities: ["TEXT", "IMAGE"] }
+						generationConfig
 					})
 				}
 			);

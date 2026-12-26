@@ -33,6 +33,7 @@ Formulae.AI.MEDIA_TAGS = new Set(["Graphics.RasterGraphics", "Audio.WaveformAudi
 // localStorage keys
 const AI_CONNECTIONS_KEY    = "aiConnections";
 const AI_ACTIVE_ID_KEY      = "aiActiveConnectionId";
+const AI_IMAGE_ID_KEY       = "aiImageConnection";
 const AI_DEBUG_INFO_KEY     = "aiDebugInfo";
 
 // "Development/debug info" option, off by default: when on, new answers also
@@ -53,7 +54,12 @@ Formulae.AI.setDebugInfo = function(value) {
 
 // In-memory state
 Formulae.AI.connections         = [];
-Formulae.AI.activeConnectionId  = null;
+Formulae.AI.activeConnectionId  = null;   // the Main connection; null: the demo connection
+// The Images connection: who draws the images the answer describes but does not
+// attach (gen-N placeholders). "main": the Main connection, if it can draw;
+// "none": nobody (the "[image: …]" text); otherwise a connection id.
+// Global, not per Main connection (wip/composite connections/).
+Formulae.AI.imageConnectionId   = "main";
 Formulae.AI._primerText         = null;
 Formulae.AI._sessionStarted     = false;
 
@@ -66,6 +72,9 @@ Formulae.AI._load = function() {
 		Formulae.AI.connections = [];
 	}
 	Formulae.AI.activeConnectionId = window.localStorage.getItem(AI_ACTIVE_ID_KEY) || null;
+	// absent (settings saved before the Images role existed): today's behaviour
+	Formulae.AI.imageConnectionId = window.localStorage.getItem(AI_IMAGE_ID_KEY) || "main";
+	Formulae.AI._checkRoles();
 };
 
 Formulae.AI._save = function() {
@@ -76,6 +85,72 @@ Formulae.AI._save = function() {
 	else {
 		window.localStorage.removeItem(AI_ACTIVE_ID_KEY);
 	}
+	window.localStorage.setItem(AI_IMAGE_ID_KEY, Formulae.AI.imageConnectionId);
+};
+
+// ─── Roles ─────────────────────────────────────────────────────────────────
+//
+// A connection plays a role only if it can: Main needs a connection that writes
+// the answer (provider.canAnswer, missing means yes: an image-only connection
+// cannot), Images one that draws images (provider.canGenerateMedia).
+
+Formulae.AI._providerOf = conn => Formulae.AI.providers?.find(p => p.getProviderName() === conn.providerName) ?? null;
+
+Formulae.AI.canBeMain = function(conn) {
+	let provider = Formulae.AI._providerOf(conn);
+	return !!provider && (typeof provider.canAnswer !== "function" || provider.canAnswer(conn.parameters));
+};
+
+Formulae.AI.canDrawImages = function(conn) {
+	let provider = Formulae.AI._providerOf(conn);
+	return !!provider && typeof provider.canGenerateMedia === "function" && typeof provider.onGenerateMedia === "function"
+		&& provider.canGenerateMedia(conn.parameters, "image");
+};
+
+// Resets a role whose connection no longer exists, or can no longer play it:
+// Images becomes "none"; Main the first connection that can answer, or none
+// (the demo connection). Called after loading, deleting and editing.
+// Returns whether anything changed.
+Formulae.AI._checkRoles = function() {
+	if (!Formulae.AI.providers) return false; // ai_models.js not loaded: nothing can be checked
+	let changed = false;
+	let find = id => Formulae.AI.connections.find(c => c.id === id);
+
+	let main = find(Formulae.AI.activeConnectionId);
+	if (Formulae.AI.activeConnectionId !== null && !(main && Formulae.AI.canBeMain(main))) {
+		let first = Formulae.AI.connections.find(c => Formulae.AI.canBeMain(c));
+		console.info(`AI connections: the Main connection is no longer available, now ${first ? `"${first.name}"` : "the demo connection"}`);
+		Formulae.AI.activeConnectionId = first?.id ?? null;
+		Formulae.AI._sessionStarted = false;
+		changed = true;
+	}
+
+	let id = Formulae.AI.imageConnectionId;
+	if (id !== "main" && id !== "none") {
+		let conn = find(id);
+		if (!(conn && Formulae.AI.canDrawImages(conn))) {
+			console.info("AI connections: the Images connection is no longer available, now None");
+			Formulae.AI.imageConnectionId = "none";
+			changed = true;
+		}
+	}
+	return changed;
+};
+
+// The connection that draws the missing images of an answer of mainInfo
+// ({ provider, connection }), or null
+Formulae.AI.getImageGenerator = function(mainInfo) {
+	let id = Formulae.AI.imageConnectionId;
+	if (id === "none") return null;
+	if (id === "main") {
+		let conn = mainInfo.connection;
+		let provider = mainInfo.provider;
+		return typeof provider.canGenerateMedia === "function" && typeof provider.onGenerateMedia === "function"
+			&& provider.canGenerateMedia(conn.parameters, "image") ? mainInfo : null;
+	}
+	let conn = Formulae.AI.connections.find(c => c.id === id);
+	if (!conn || !Formulae.AI.canDrawImages(conn)) return null;
+	return { provider: Formulae.AI._providerOf(conn), connection: conn };
 };
 
 // Falls back to the built-in demo connection when the user has none of their own
@@ -235,6 +310,10 @@ Formulae.AI.reinsertMedia = function(xmlString, mediaMap) {
 			el.removeAttribute("Prompt");
 			el.removeAttribute("Source");
 			el.removeAttribute("Edit");
+			// the size requested, which _fitMedia already applied
+			el.removeAttribute("Width");
+			el.removeAttribute("Height");
+			el.removeAttribute("AspectRatio");
 			if (prompt) el.setAttribute("Description", prompt);
 		}
 		else if (ref?.startsWith("gen-") && el.getAttribute("Prompt")?.trim()) {
@@ -262,10 +341,14 @@ Formulae.AI.reinsertMedia = function(xmlString, mediaMap) {
 };
 
 // Generates, from their Prompt attribute, the gen-N placeholders of the
-// response that have no media in mediaMap, if the provider can generate that
-// kind of media. Adds the media to mediaMap; returns the usage with the
-// generation requests added. A placeholder that cannot be generated stays
-// unresolved, and reinsertMedia removes it.
+// response that have no media in mediaMap, with the Images connection
+// (getImageGenerator: the Main connection, another connection, or none). Adds
+// the media to mediaMap. Returns { usage, images }: usage is the Main
+// connection's, with the generation requests added only when the Main
+// connection drew them (another connection has other models and prices);
+// images, when another connection drew, is { provider, model, count, cost }
+// for the provenance. A placeholder that cannot be generated stays
+// unresolved, and reinsertMedia turns it into its text.
 //
 // A change of an earlier image ("make it bluer") carries Source (the MediaRef
 // of that image, among the media sent: sentMedia) and Edit (the change, in
@@ -283,9 +366,15 @@ Formulae.AI.reinsertMedia = function(xmlString, mediaMap) {
 // composition was right; with only the first, the man and the shirt were
 // invented). A missing reference is skipped; a missing first image means the
 // image is drawn from its Prompt.
+//
+// The size the placeholder asks for (_requestedSize) is passed to the
+// generator, which maps it to its own parameters; _fitMedia then makes it
+// exact.
 Formulae.AI._generateMissingMedia = async function(info, responseXml, mediaMap, controller, usage, sentMedia = {}) {
-	if (!responseXml?.includes("gen-") || typeof info.provider.onGenerateMedia !== "function") return usage;
-	let params = info.connection.parameters;
+	if (!responseXml?.includes("gen-")) return { usage, images: null };
+	let generator = Formulae.AI.getImageGenerator(info);
+	let other = generator !== null && generator.connection !== info.connection;
+	let params = generator?.connection.parameters;
 	let doc = new DOMParser().parseFromString(responseXml, "text/xml");
 	let jobs = [];
 	doc.querySelectorAll("expression[MediaRef]").forEach(el => {
@@ -294,7 +383,12 @@ Formulae.AI._generateMissingMedia = async function(info, responseXml, mediaMap, 
 		let kind = el.getAttribute("tag") === "Graphics.RasterGraphics" ? "image" : "audio";
 		let prompt = el.getAttribute("Prompt")?.trim();
 		if (!prompt) { console.warn(`AI response: ${ref} has no Prompt, cannot be generated`); return; }
-		if (!info.provider.canGenerateMedia(params, kind)) { console.warn(`AI response: this connection cannot generate ${kind} (${ref})`); return; }
+		if (kind !== "image") { console.warn(`AI response: generated ${kind} is not available (${ref})`); return; }
+		if (generator === null) {
+			console.warn(`AI response: no connection draws images (${ref}): ` +
+				(Formulae.AI.imageConnectionId === "none" ? "Images is None" : "the Main connection cannot draw images, and Images is \"Main connection\""));
+			return;
+		}
 		let sourceRefs = (el.getAttribute("Source") ?? "").trim().split(/\s+/).filter(r => r);
 		let sources = [];
 		if (sourceRefs.length > 0) {
@@ -308,12 +402,19 @@ Formulae.AI._generateMissingMedia = async function(info, responseXml, mediaMap, 
 		let text = sources.length === 0 ? prompt : edit || (sources.length === 1
 			? `Edit this image so that it matches: ${prompt}. Keep everything else (composition, pose, background, framing) unchanged.`
 			: `Edit ${sources[0].ref}, using the other images as references, so that it matches: ${prompt}. Keep everything else in ${sources[0].ref} (composition, pose, background, framing) unchanged.`);
-		jobs.push({ ref, kind, text, sources });
+		// the size also as text: some models follow it (gemini-nano-banana-3
+		// drew exactly 640 × 480 from "The image must be 640x480", 2026-12-19),
+		// others ignore it (Muse Image 2); the Prompt itself stays free of it
+		let size = Formulae.AI._requestedSize(el, false);
+		if (size?.width) text += ` The image must be ${size.width} × ${size.height} pixels.`;
+		else if (size)   text += ` The image must have a ${size.aspectRatio} aspect ratio.`;
+		jobs.push({ ref, kind, text, sources, size });
 	});
-	if (jobs.length === 0) return usage;
+	if (jobs.length === 0) return { usage, images: null };
 
 	let start = performance.now();
-	let results = await Promise.allSettled(jobs.map(job => info.provider.onGenerateMedia(params, job.kind, job.text, controller, job.sources)));
+	let results = await Promise.allSettled(jobs.map(job => generator.provider.onGenerateMedia(params, job.kind, job.text, controller, job.sources, job.size)));
+	let count = 0, cost = null, otherUsage = null;
 	results.forEach((result, i) => {
 		let job = jobs[i];
 		if (result.status === "rejected") {
@@ -321,12 +422,129 @@ Formulae.AI._generateMissingMedia = async function(info, responseXml, mediaMap, 
 			return;
 		}
 		let { media, usage: u } = result.value;
-		if (u) usage = usage === null ? { ...u } : { input: usage.input + u.input, cached: usage.cached + u.cached, output: usage.output + u.output };
-		if (media) mediaMap[job.ref] = media;
+		if (u && !other) usage = usage === null ? { ...u } : { input: usage.input + u.input, cached: usage.cached + u.cached, output: usage.output + u.output };
+		if (u && other) otherUsage = otherUsage === null ? { ...u } : { input: otherUsage.input + u.input, cached: otherUsage.cached + u.cached, output: otherUsage.output + u.output };
+		if (u?.cost != null) cost = (cost ?? 0) + u.cost;
+		if (media) { mediaMap[job.ref] = media; ++count; }
 		else console.warn(`AI response: generating ${job.ref} returned no ${job.kind}`);
 	});
-	console.info(`AI response: ${jobs.length} placeholder(s) generated from their Prompt in ${((performance.now() - start) / 1000).toFixed(1)} s:`, jobs.map(j => `${j.ref}${j.sources.length > 0 ? ` (edit of ${j.sources[0].ref}${j.sources.length > 1 ? " + " + j.sources.slice(1).map(s => s.ref).join(", ") : ""})` : ""} ${mediaMap[j.ref] ? "ok" : "failed"}`).join(", "));
-	return usage;
+	let by = other ? ` by "${generator.connection.name}" (${generator.connection.parameters.model})` : "";
+	console.info(`AI response: ${jobs.length} placeholder(s) generated from their Prompt${by} in ${((performance.now() - start) / 1000).toFixed(1)} s:`, jobs.map(j => `${j.ref}${j.sources.length > 0 ? ` (edit of ${j.sources[0].ref}${j.sources.length > 1 ? " + " + j.sources.slice(1).map(s => s.ref).join(", ") : ""})` : ""} ${mediaMap[j.ref] ? "ok" : "failed"}`).join(", "));
+	if (otherUsage) console.info(`AI usage of the Images connection: input ${otherUsage.input}, output ${otherUsage.output}${cost != null ? `, cost $${cost.toFixed(4)}` : ""}`);
+
+	let images = other && count > 0 ? {
+		provider: generator.provider.getProviderName(),
+		model:    generator.connection.parameters.model ?? null,
+		count,
+		cost
+	} : null;
+	return { usage, images };
+};
+
+// The size a gen-N image placeholder asks for: { width, height, ratio } (the
+// Width and Height attributes, in pixels), { aspectRatio: "W:H", ratio } (the
+// AspectRatio attribute), or null. Invalid values are ignored, with a warning
+// when warn is true.
+Formulae.AI._requestedSize = function(el, warn = true) {
+	let ref = el.getAttribute("MediaRef");
+	let w = el.getAttribute("Width"), h = el.getAttribute("Height"), ar = el.getAttribute("AspectRatio");
+	if (w !== null || h !== null) {
+		let width = Number(w ?? ""), height = Number(h ?? "");
+		if (w?.trim() && h?.trim() && Number.isInteger(width) && Number.isInteger(height) && width >= 16 && height >= 16 && width <= 4096 && height <= 4096) {
+			return { width, height, ratio: width / height };
+		}
+		if (warn) console.warn(`AI response: ${ref} has an invalid size (Width="${w}", Height="${h}"), ignored`);
+	}
+	if (ar !== null) {
+		let m = ar.trim().match(/^(\d+(?:\.\d+)?)\s*:\s*(\d+(?:\.\d+)?)$/);
+		if (m && Number(m[1]) > 0 && Number(m[2]) > 0) return { aspectRatio: `${m[1]}:${m[2]}`, ratio: Number(m[1]) / Number(m[2]) };
+		if (warn) console.warn(`AI response: ${ref} has an invalid AspectRatio="${ar}", ignored`);
+	}
+	return null;
+};
+
+// Gives each generated image of the answer the size its placeholder asks for,
+// whoever drew it (the Main model or the Images connection): Width × Height
+// exactly (center-cropped first if the shape differs, then scaled);
+// AspectRatio by center-cropping, when the shape is off by more than 1%. An
+// edit with no size gets the size of the image it changes. The generators
+// also get the size as parameters, but these are not enough: models draw at
+// a few fixed sizes (poc/image_size.js, 2026-12-26: Muse Image 2 drew exactly
+// 800 × 600 with size=800x600, but Gemini's 4:3 at 1K was 1200 × 896; with no
+// parameter they drew 1792 × 1344 and 1408 × 768). The result is a PNG, the
+// format Graphics.RasterGraphics stores anyway. A failure keeps the image as
+// drawn.
+Formulae.AI._fitMedia = async function(responseXml, mediaMap, sentMedia = {}) {
+	if (!responseXml?.includes("gen-")) return;
+	let doc = new DOMParser().parseFromString(responseXml, "text/xml");
+	let tasks = [];
+	doc.querySelectorAll("expression[MediaRef]").forEach(el => {
+		let ref = el.getAttribute("MediaRef");
+		let media = mediaMap[ref];
+		if (!ref.startsWith("gen-") || !media?.format?.startsWith("image/")) return;
+		let size = Formulae.AI._requestedSize(el);
+		let source = null;
+		if (size === null) {
+			source = sentMedia[(el.getAttribute("Source") ?? "").trim().split(/\s+/)[0]] ?? null;
+			if (source === null) return;
+		}
+		tasks.push(Formulae.AI._resizeImage(media, size, source).then(
+			fitted => {
+				if (fitted === null) return;
+				mediaMap[ref] = fitted.media;
+				console.info(`AI response: ${ref} resized from ${fitted.from} to ${fitted.to}${size ? "" : ", the size of the image it changes"}`);
+			},
+			e => console.warn(`AI response: ${ref} could not be resized (${e.message}), kept as drawn`)
+		));
+	});
+	await Promise.all(tasks);
+};
+
+Formulae.AI._decodeImage = media => new Promise((resolve, reject) => {
+	let img = new Image();
+	img.onload = () => resolve(img);
+	img.onerror = () => reject(new Error(`cannot decode ${media.format}`));
+	img.src = `data:${media.format};base64,${media.data}`;
+});
+
+// Resizes an image to size (see _fitMedia), or to the size of source when
+// size is null. Returns { media, from, to }, or null when it already fits.
+Formulae.AI._resizeImage = async function(media, size, source) {
+	let img = await Formulae.AI._decodeImage(media);
+	let w0 = img.naturalWidth, h0 = img.naturalHeight;
+	let width, height;
+	if (size?.width) {
+		width = size.width; height = size.height;
+	}
+	else if (size) { // a shape only: crop, keeping the scale
+		if (Math.abs(w0 / h0 / size.ratio - 1) <= 0.01) return null;
+		if (w0 / h0 > size.ratio) { height = h0; width = Math.round(h0 * size.ratio); }
+		else                      { width = w0; height = Math.round(w0 / size.ratio); }
+	}
+	else {
+		let s = await Formulae.AI._decodeImage(source);
+		width = s.naturalWidth; height = s.naturalHeight;
+	}
+	if (width === w0 && height === h0) return null;
+
+	// the centered part of the image with the target shape, scaled to the target size
+	let target = width / height, sx = 0, sy = 0, sw = w0, sh = h0;
+	if (Math.abs(w0 / h0 / target - 1) > 0.01) {
+		if (w0 / h0 > target) { sw = Math.round(h0 * target); sx = Math.round((w0 - sw) / 2); }
+		else                  { sh = Math.round(w0 / target); sy = Math.round((h0 - sh) / 2); }
+	}
+	let canvas = document.createElement("canvas");
+	canvas.width = width;
+	canvas.height = height;
+	let context = canvas.getContext("2d");
+	context.imageSmoothingQuality = "high";
+	context.drawImage(img, sx, sy, sw, sh, 0, 0, width, height);
+	let url = canvas.toDataURL("image/png");
+	return {
+		media: { data: url.slice(url.indexOf(",") + 1), format: "image/png" },
+		from:  `${w0} × ${h0}`,
+		to:    `${width} × ${height}`
+	};
 };
 
 // Builds the answer for a response that carries media but no valid expression
@@ -713,14 +931,18 @@ Formulae.AI.sendToAI = async function(xmlString, controller, history = [], carry
 	// Generated images the model did not attach itself are generated from the
 	// Prompt attribute of their gen-N placeholder, all at once.
 	responseMediaMap = { ...responseMediaMap };
-	usage = await Formulae.AI._generateMissingMedia(info, responseXml, responseMediaMap, controller, usage, sentMedia);
+	let generated = await Formulae.AI._generateMissingMedia(info, responseXml, responseMediaMap, controller, usage, sentMedia);
+	usage = generated.usage;
+	// the size each placeholder asks for (Width, Height, AspectRatio)
+	await Formulae.AI._fitMedia(responseXml, responseMediaMap, sentMedia);
 
 	return {
 		xml:       Formulae.AI.reinsertMedia(responseXml, { ...sentMedia, ...responseMediaMap }),
 		provider:  info.provider.getProviderName(),
 		model:     model ?? null,
 		reasoning: reasoning ?? null,
-		usage
+		usage,
+		images:    generated.images // drawn by the Images connection, when it is not the Main one
 	};
 };
 
@@ -839,11 +1061,12 @@ Formulae.AI._showMainView = function() {
 	else {
 		Formulae.AI.connections.forEach(conn => {
 			let isActive = conn.id === Formulae.AI.activeConnectionId;
+			let canBeMain = Formulae.AI.canBeMain(conn);
 			rows += `
 <tr>
   <td>${esc(conn.name)}</td>
   <td>${esc(conn.providerName)}</td>
-  <td align=center><input type="radio" name="ai-active" data-id="${esc(conn.id)}"${isActive ? " checked" : ""}></td>
+  <td align=center><input type="radio" name="ai-active" data-id="${esc(conn.id)}"${isActive ? " checked" : ""}${canBeMain ? "" : ` disabled title="This connection only generates images; it can be the Images connection"`}></td>
   <td>
     <button data-action="edit"   data-id="${esc(conn.id)}">Edit</button>&nbsp;
     <button data-action="delete" data-id="${esc(conn.id)}">Delete</button>
@@ -852,10 +1075,20 @@ Formulae.AI._showMainView = function() {
 		});
 	}
 	
+	// Images connection: "Main connection", "None", or a connection that can draw images
+	let imageOptions = [ [ "main", "Main connection" ], [ "none", "None" ] ]
+		.concat(Formulae.AI.connections.filter(c => Formulae.AI.canDrawImages(c)).map(c => [ c.id, c.name ]))
+		.map(([ value, label ]) => `<option value="${esc(value)}"${value === Formulae.AI.imageConnectionId ? " selected" : ""}>${esc(label)}</option>`)
+		.join("");
+
 	table.innerHTML = `
 <tr><th colspan=4>AI Connections
-<tr><th>Name</th><th>Provider</th><th>Active</th><th>Actions</th>
+<tr><th>Name</th><th>Provider</th><th>Main</th><th>Actions</th>
 ${rows}
+<tr><td colspan=4>
+  <label>Images: <select id="ai-imageConnection">${imageOptions}</select></label><br>
+  <small>Draws the images the answer describes but does not include. The image descriptions, and the images to edit, are sent to this connection.</small>
+</td></tr>
 <tr><td colspan=4>
   <label title="Records the model's reasoning and the token usage of new answers, saved with the document and shown in the AI details view"><input type="checkbox" id="ai-debugInfo"> Development/debug info</label>
 </td></tr>
@@ -869,6 +1102,12 @@ ${rows}
 	let debugInfo = table.querySelector("#ai-debugInfo");
 	debugInfo.checked = Formulae.AI.isDebugInfo();
 	debugInfo.onchange = () => Formulae.AI.setDebugInfo(debugInfo.checked);
+
+	let imageConnection = table.querySelector("#ai-imageConnection");
+	imageConnection.onchange = () => {
+		Formulae.AI.imageConnectionId = imageConnection.value;
+		Formulae.AI._save();
+	};
 
 	table.querySelectorAll("input[type=radio][name=ai-active]").forEach(radio => {
 		radio.onchange = () => {
@@ -893,6 +1132,7 @@ ${rows}
 					if (conn.id === Formulae.AI.activeConnectionId) {
 						Formulae.AI._sessionStarted = false;
 					}
+					Formulae.AI._checkRoles(); // it may no longer play its roles
 					Formulae.AI._save();
 				}
 				Formulae.AI._showMainView();
@@ -904,11 +1144,8 @@ ${rows}
 				if (!conn) return;
 				if (!confirm(`Delete connection "${conn.name}"?`)) return;
 				Formulae.AI.connections = Formulae.AI.connections.filter(c => c.id !== btn.dataset.id);
-				if (Formulae.AI.activeConnectionId === btn.dataset.id) {
-					Formulae.AI.activeConnectionId = Formulae.AI.connections.length > 0
-						? Formulae.AI.connections[0].id : null;
-					Formulae.AI._sessionStarted = false;
-				}
+				// Main moves to the first connection that can answer (or the demo), Images to None
+				Formulae.AI._checkRoles();
 				Formulae.AI._save();
 				Formulae.AI._showMainView();
 			};
@@ -950,7 +1187,7 @@ Formulae.AI._showAddStep = function() {
 				parameters: params
 			};
 			Formulae.AI.connections.push(newConn);
-			if (Formulae.AI.activeConnectionId === null) {
+			if (Formulae.AI.activeConnectionId === null && Formulae.AI.canBeMain(newConn)) {
 				Formulae.AI.activeConnectionId = newConn.id;
 				Formulae.AI._sessionStarted = false; // the demo connection may have started the session
 			}

@@ -138,11 +138,14 @@ Formulae.createExpression = function(tag, ...children) {
 };
 
 // Output provenance: how an output row was produced. It is kept in handler.provenance as
-//    { source, date, duration, provider, model, reasoning, usage }
+//    { source, date, duration, provider, model, reasoning, usage, images }
 // source is "compute" or "converse", date is milliseconds since the epoch (when the result
-// was produced), duration is in milliseconds, the last four are for converse only.
+// was produced), duration is in milliseconds, the last five are for converse only.
 // usage is { input, cached, output } tokens. reasoning and usage are recorded only with
 // the "Development/debug info" option (Formulae.AI.isDebugInfo).
+// images, when images of the answer were drawn by an Images connection other than the
+// Main one, is { provider, model, count, cost }; cost (USD, when the server reports it)
+// only with the debug option.
 // Any field but source may be null. A null provenance means "origin unknown".
 // Always assign it with Formulae.setProvenance, which also updates the row's AI label.
 //
@@ -168,6 +171,14 @@ Formulae.provenanceToRow = function(provenance, rowElement) {
 		if (usage.cached != null) rowElement.setAttribute("CachedTokens", String(usage.cached));
 		if (usage.output != null) rowElement.setAttribute("OutputTokens", String(usage.output));
 	}
+
+	let images = provenance.images;
+	if (images != null) {
+		if (images.provider != null) rowElement.setAttribute("ImageProvider", images.provider);
+		if (images.model    != null) rowElement.setAttribute("ImageModel",    images.model);
+		if (images.count    != null) rowElement.setAttribute("ImageCount",    String(images.count));
+		if (images.cost     != null) rowElement.setAttribute("ImageCost",     String(images.cost));
+	}
 };
 
 Formulae.provenanceFromRow = function(rowElement) {
@@ -182,6 +193,15 @@ Formulae.provenanceFromRow = function(rowElement) {
 	let usage = { input: integer("InputTokens"), cached: integer("CachedTokens"), output: integer("OutputTokens") };
 	if (usage.input == null && usage.cached == null && usage.output == null) usage = null;
 
+	let cost = rowElement.getAttribute("ImageCost");
+	let images = {
+		provider: rowElement.getAttribute("ImageProvider"),
+		model:    rowElement.getAttribute("ImageModel"),
+		count:    integer("ImageCount"),
+		cost:     cost !== null && cost !== "" && isFinite(Number(cost)) ? Number(cost) : null
+	};
+	if (images.provider == null && images.model == null && images.count == null) images = null;
+
 	return {
 		source:    source,
 		date:      integer("Date"),
@@ -189,7 +209,8 @@ Formulae.provenanceFromRow = function(rowElement) {
 		provider:  rowElement.getAttribute("Provider"),
 		model:     rowElement.getAttribute("Model"),
 		reasoning: rowElement.getAttribute("Reasoning"),
-		usage:     usage
+		usage:     usage,
+		images:    images
 	};
 };
 
@@ -278,6 +299,14 @@ Formulae.showProvenance = function(handler) {
 		if (usage.input  != null) addRow(Formulae.messages.labelInputTokens,  tokens(usage.input));
 		if (usage.cached != null) addRow(Formulae.messages.labelCachedTokens, tokens(usage.cached));
 		if (usage.output != null) addRow(Formulae.messages.labelOutputTokens, tokens(usage.output));
+	}
+	let images = provenance.images;
+	if (images != null) {
+		// "muse-image-2 (2)", "… · $0.0200" with the cost
+		let text = (images.model != null ? Formulae.shortModelName(images.model) : (images.provider ?? "")) +
+			(images.count != null ? ` (${images.count})` : "") +
+			(images.cost != null ? ` · $${images.cost.toFixed(4)}` : "");
+		addRow(Formulae.messages.labelImages, text);
 	}
 	if (provenance.reasoning != null && provenance.reasoning !== "") {
 		let pre = document.createElement("pre");
@@ -1706,7 +1735,8 @@ Formulae.converse = () => {
 			provider:  active?.provider.getProviderName() ?? null,
 			model:     active?.connection.parameters.model ?? null,
 			reasoning: null,
-			usage:     null
+			usage:     null,
+			images:    null
 		};
 		
 		try {
@@ -1731,6 +1761,9 @@ Formulae.converse = () => {
 			hResult.setExpression(responseExpr);
 			provenance.provider  = response.provider;
 			provenance.model     = response.model ?? provenance.model;
+			if (response.images) { // drawn by another connection (the Images connection)
+				provenance.images = { ...response.images, cost: Formulae.AI.isDebugInfo() ? response.images.cost : null };
+			}
 			if (Formulae.AI.isDebugInfo()) { // for development only, off by default
 				provenance.reasoning = response.reasoning;
 				provenance.usage     = response.usage;

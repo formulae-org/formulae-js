@@ -583,6 +583,7 @@
 	"labelCachedTokens" : "Tokens de entrada en caché",
 	"labelOutputTokens" : "Tokens de salida",
 	"labelReasoning" : "Razonamiento",
+	"labelImages" : "Imágenes",
 	"labelClose" : "Cerrar",
 	"labelNewConversation" : "Nueva conversación"
 }
