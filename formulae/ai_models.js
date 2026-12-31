@@ -157,9 +157,9 @@ Formulae.AI.providers = (() => {
 <tr><td>Model<td><input type="text" id="ai-model" size=40 placeholder="e.g. openai/gpt-4o">
 <tr><td>Max tokens<td><input type="number" id="ai-maxTokens" size=10 value="4096">
 ${outputsRow(true, false)}
-<tr id="ai-voiceRow"><td>Voice<td><input type="text" id="ai-voice" size=40 list="ai-voices" placeholder="the model's default, if it has one">
-  <datalist id="ai-voices"></datalist><br>
-  <small>Required by some models (e.g. Gemini TTS: Charon, Kore, …). On OpenRouter the list shows the model's voices.</small>
+<tr id="ai-voiceRow"><td>Voice<td><input type="text" id="ai-voice" size=40 placeholder="the model's default, if it has one">
+  <select id="ai-voiceSelect" hidden></select><br>
+  <small>Required by some models (e.g. Gemini TTS: Charon, Kore, …). On OpenRouter, a list of the model's voices is shown when it has one.</small>
 <tr><td colspan=2 align=center>
   <button id="ai-back">&#x2190; Back</button>&nbsp;
   <button id="ai-save">Save</button>`;
@@ -172,27 +172,53 @@ ${outputsRow(true, false)}
 				table.querySelector("#ai-voice").value = existing?.voice || "";
 				writeOutputs(table, existing ? outputsOf(existing) : [ "text" ]);
 
-				// Voice: only for speech; the model's voices from OpenRouter's speech catalog
+				// Voice: only for speech. With OpenRouter's speech catalog, a
+				// drop-down of the model's voices (a text box with suggestions
+				// showed none when editing: the browser filters them by the saved
+				// voice); otherwise, or when it cannot be read, a text box. The
+				// catalog also gives the audio formats (speechFormat, below).
 				let speechBox = table.querySelector("#ai-out-speech");
 				let voiceRow = table.querySelector("#ai-voiceRow");
+				let voiceInput = table.querySelector("#ai-voice");
+				let voiceSelect = table.querySelector("#ai-voiceSelect");
+				let formats = null; // the model's response formats, when the catalog lists them
+				let showVoices = voices => {
+					let current = voiceSelect.hidden ? voiceInput.value.trim() : voiceSelect.value;
+					if (voices.length === 0) {
+						if (!voiceSelect.hidden) voiceInput.value = current;
+						voiceSelect.hidden = true;
+						voiceInput.hidden = false;
+						return;
+					}
+					let values = voices.includes(current) || current === "" ? voices : [ current, ...voices ];
+					voiceSelect.replaceChildren(...[ "", ...values ].map(v => {
+						let option = document.createElement("option");
+						option.value = v;
+						option.textContent = v === "" ? "(the model's default)" : v;
+						return option;
+					}));
+					voiceSelect.value = current;
+					voiceSelect.hidden = false;
+					voiceInput.hidden = true;
+				};
+				let loading = 0; // only the latest request applies
 				let loadVoices = async () => {
 					voiceRow.hidden = !speechBox.checked;
 					let baseUrl = table.querySelector("#ai-baseUrl").value.trim().replace(/\/$/, "");
 					let model = table.querySelector("#ai-model").value.trim();
-					let list = table.querySelector("#ai-voices");
-					list.innerHTML = "";
-					if (!speechBox.checked || !model || !baseUrl.startsWith("https://openrouter.ai/")) return;
+					let request = ++loading;
+					formats = null;
+					if (!speechBox.checked || !model || !baseUrl.startsWith("https://openrouter.ai/")) { showVoices([]); return; }
+					let voices = [];
 					try {
 						let data = await (await fetch(`${baseUrl}/audio/speech/models/${model.split("/").map(encodeURIComponent).join("/")}`)).json();
 						let entry = data.data ?? data;
-						let voices = (entry.output_modalities ?? []).find(o => o.type === "speech")?.supported_parameters?.voice?.values ?? [];
-						for (let v of voices) {
-							let option = document.createElement("option");
-							option.value = v;
-							list.appendChild(option);
-						}
+						let parameters = (entry.output_modalities ?? []).find(o => o.type === "speech")?.supported_parameters ?? {};
+						voices = Array.isArray(parameters.voice?.values) ? parameters.voice.values : [];
+						if (request === loading && Array.isArray(parameters.response_format?.values)) formats = parameters.response_format.values;
 					}
 					catch (e) { console.info(`AI connections: the voices of ${model} could not be listed (${e.message})`); }
+					if (request === loading) showVoices(voices);
 				};
 				speechBox.onchange = loadVoices;
 				table.querySelector("#ai-model").onchange = loadVoices;
@@ -207,7 +233,7 @@ ${outputsRow(true, false)}
 					let model = table.querySelector("#ai-model").value.trim();
 					let maxTokens = parseInt(table.querySelector("#ai-maxTokens").value) || 4096;
 					let outputs = readOutputs(table);
-					let voice = table.querySelector("#ai-voice").value.trim();
+					let voice = (voiceSelect.hidden ? voiceInput.value : voiceSelect.value).trim();
 					if (!connName) { alert("Connection name is required"); return; }
 					if (Formulae.AI.connections.some(c => c.id !== connId && c.name === connName)) { alert("A connection with this name already exists"); return; }
 					if (!baseUrl) { alert("Base URL is required"); return; }
@@ -217,6 +243,9 @@ ${outputsRow(true, false)}
 					if (error)    { alert(error); return; }
 					let params = { name: connName, baseUrl, apiKey, model, maxTokens, outputs };
 					if (outputs.includes("speech") && voice) params.voice = voice;
+					// the format to ask for: MP3 (smaller) when the model has it or
+					// its formats are unknown, else WAV (Gemini TTS: pcm, wav)
+					if (outputs.includes("speech") && formats && !formats.includes("mp3") && formats.includes("wav")) params.speechFormat = "wav";
 					resolve(params);
 				};
 			});
@@ -387,8 +416,14 @@ ${outputsRow(true, false)}
 		// poc/tts_openrouter.js, 2026-12-27: Gemini TTS followed the delivery
 		// well (a slow, sad reading: 7.4 s became 11.8 s); Fish S3 partly; Fish
 		// S2.1 ignored it. No usage in the response: count only.
+		// The format comes from the connection (speechFormat, from OpenRouter's
+		// catalog when it was saved); for connections saved before, a model
+		// that rejected MP3 is asked for WAV directly for the rest of the
+		// session (_wavModels).
 		async _speechApi(params, request, controller) {
-			let body = { model: params.model, input: request.text, response_format: "mp3" };
+			let modelKey = `${params.baseUrl} ${params.model}`;
+			let format = params.speechFormat ?? (this._wavModels?.has(modelKey) ? "wav" : "mp3");
+			let body = { model: params.model, input: request.text, response_format: format };
 			if (request.prompt) body.instructions = request.prompt;
 			if (params.voice)   body.voice = params.voice;
 			const post = body => fetch(params.baseUrl + "/audio/speech", {
@@ -410,16 +445,17 @@ ${outputsRow(true, false)}
 			};
 			let response = await post(body);
 			let error = await errorOf(response);
-			if (error) {
+			if (error && format === "mp3") {
 				console.info(`AI speech: MP3 rejected (${error}), retried with WAV`);
 				response = await post({ ...body, response_format: "wav" });
 				error = await errorOf(response);
-				if (error) throw new Error(error);
+				if (!error) (this._wavModels ??= new Set()).add(modelKey);
 			}
+			if (error) throw new Error(error);
 			let blob = await response.blob();
-			let format = (response.headers.get("Content-Type") ?? "audio/mpeg").split(";")[0].trim();
+			let mime = (response.headers.get("Content-Type") ?? "audio/mpeg").split(";")[0].trim();
 			let dataUrl = await blobToDataUrl(blob);
-			return { media: { data: dataUrl.slice(dataUrl.indexOf(",") + 1), format }, usage: null };
+			return { media: { data: dataUrl.slice(dataUrl.indexOf(",") + 1), format: mime }, usage: null };
 		}
 
 		// OpenRouter's Images API (POST /images), for image-only models
