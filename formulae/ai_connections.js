@@ -34,6 +34,7 @@ Formulae.AI.MEDIA_TAGS = new Set(["Graphics.RasterGraphics", "Audio.WaveformAudi
 const AI_CONNECTIONS_KEY    = "aiConnections";
 const AI_ACTIVE_ID_KEY      = "aiActiveConnectionId";
 const AI_IMAGE_ID_KEY       = "aiImageConnection";
+const AI_SPEECH_ID_KEY      = "aiSpeechConnection";
 const AI_DEBUG_INFO_KEY     = "aiDebugInfo";
 
 // "Development/debug info" option, off by default: when on, new answers also
@@ -60,6 +61,10 @@ Formulae.AI.activeConnectionId  = null;   // the Main connection; null: the demo
 // "none": nobody (the "[image: …]" text); otherwise a connection id.
 // Global, not per Main connection (wip/composite connections/).
 Formulae.AI.imageConnectionId   = "main";
+// The Speech connection: who speaks the speech placeholders (Kind="speech").
+// "none" (the "[speech: …]" text) or a connection id; no "main": no main
+// model speaks through this path.
+Formulae.AI.speechConnectionId  = "none";
 Formulae.AI._primerText         = null;
 Formulae.AI._sessionStarted     = false;
 
@@ -74,6 +79,7 @@ Formulae.AI._load = function() {
 	Formulae.AI.activeConnectionId = window.localStorage.getItem(AI_ACTIVE_ID_KEY) || null;
 	// absent (settings saved before the Images role existed): today's behaviour
 	Formulae.AI.imageConnectionId = window.localStorage.getItem(AI_IMAGE_ID_KEY) || "main";
+	Formulae.AI.speechConnectionId = window.localStorage.getItem(AI_SPEECH_ID_KEY) || "none";
 	Formulae.AI._checkRoles();
 };
 
@@ -86,13 +92,15 @@ Formulae.AI._save = function() {
 		window.localStorage.removeItem(AI_ACTIVE_ID_KEY);
 	}
 	window.localStorage.setItem(AI_IMAGE_ID_KEY, Formulae.AI.imageConnectionId);
+	window.localStorage.setItem(AI_SPEECH_ID_KEY, Formulae.AI.speechConnectionId);
 };
 
 // ─── Roles ─────────────────────────────────────────────────────────────────
 //
 // A connection plays a role only if it can: Main needs a connection that writes
-// the answer (provider.canAnswer, missing means yes: an image-only connection
-// cannot), Images one that draws images (provider.canGenerateMedia).
+// the answer (provider.canAnswer, missing means yes: a connection whose Output
+// has no Text cannot), Images one that draws images, Speech one that speaks
+// (provider.canGenerateMedia, kinds "image" and "speech").
 
 Formulae.AI._providerOf = conn => Formulae.AI.providers?.find(p => p.getProviderName() === conn.providerName) ?? null;
 
@@ -101,14 +109,15 @@ Formulae.AI.canBeMain = function(conn) {
 	return !!provider && (typeof provider.canAnswer !== "function" || provider.canAnswer(conn.parameters));
 };
 
-Formulae.AI.canDrawImages = function(conn) {
-	let provider = Formulae.AI._providerOf(conn);
-	return !!provider && typeof provider.canGenerateMedia === "function" && typeof provider.onGenerateMedia === "function"
-		&& provider.canGenerateMedia(conn.parameters, "image");
-};
+Formulae.AI._canGenerate = (provider, conn, kind) =>
+	!!provider && typeof provider.canGenerateMedia === "function" && typeof provider.onGenerateMedia === "function"
+		&& provider.canGenerateMedia(conn.parameters, kind);
+
+Formulae.AI.canDrawImages = conn => Formulae.AI._canGenerate(Formulae.AI._providerOf(conn), conn, "image");
+Formulae.AI.canSpeak      = conn => Formulae.AI._canGenerate(Formulae.AI._providerOf(conn), conn, "speech");
 
 // Resets a role whose connection no longer exists, or can no longer play it:
-// Images becomes "none"; Main the first connection that can answer, or none
+// Images and Speech become "none"; Main the first connection that can answer, or none
 // (the demo connection). Called after loading, deleting and editing.
 // Returns whether anything changed.
 Formulae.AI._checkRoles = function() {
@@ -134,23 +143,28 @@ Formulae.AI._checkRoles = function() {
 			changed = true;
 		}
 	}
+
+	id = Formulae.AI.speechConnectionId;
+	if (id !== "none") {
+		let conn = find(id);
+		if (!(conn && Formulae.AI.canSpeak(conn))) {
+			console.info("AI connections: the Speech connection is no longer available, now None");
+			Formulae.AI.speechConnectionId = "none";
+			changed = true;
+		}
+	}
 	return changed;
 };
 
-// The connection that draws the missing images of an answer of mainInfo
-// ({ provider, connection }), or null
-Formulae.AI.getImageGenerator = function(mainInfo) {
-	let id = Formulae.AI.imageConnectionId;
+// The connection that generates the missing media of kind "image" or
+// "speech" of an answer of mainInfo ({ provider, connection }), or null
+Formulae.AI.getGenerator = function(kind, mainInfo) {
+	let id = kind === "image" ? Formulae.AI.imageConnectionId : kind === "speech" ? Formulae.AI.speechConnectionId : "none";
 	if (id === "none") return null;
-	if (id === "main") {
-		let conn = mainInfo.connection;
-		let provider = mainInfo.provider;
-		return typeof provider.canGenerateMedia === "function" && typeof provider.onGenerateMedia === "function"
-			&& provider.canGenerateMedia(conn.parameters, "image") ? mainInfo : null;
-	}
+	if (id === "main") return Formulae.AI._canGenerate(mainInfo.provider, mainInfo.connection, kind) ? mainInfo : null;
 	let conn = Formulae.AI.connections.find(c => c.id === id);
-	if (!conn || !Formulae.AI.canDrawImages(conn)) return null;
-	return { provider: Formulae.AI._providerOf(conn), connection: conn };
+	let provider = conn ? Formulae.AI._providerOf(conn) : null;
+	return Formulae.AI._canGenerate(provider, conn, kind) ? { provider, connection: conn } : null;
 };
 
 // Falls back to the built-in demo connection when the user has none of their own
@@ -220,6 +234,13 @@ Formulae.AI.DEMO_MEDIA_BUDGET = 2000000;
 // Takes the data (Value, Format) out of the media expressions of a row's XML
 // document and returns it; each one gets MediaRef="omitted" until the media
 // budget decides. An empty Description is dropped.
+//
+// An audio clip with a Description (generated speech: its delivery and its
+// words) is never sent again: it stays omitted, with its Description. The
+// words are what later turns need; the audio would take the media budget
+// (WAV, about 2.8 MB per minute) and fail on Main connections without audio
+// input (Anthropic refuses it). Audio without a Description (recorded by the
+// user, e.g. to be transcribed) is sent as before.
 Formulae.AI._stripMedia = function(doc) {
 	let items = [];
 	doc.querySelectorAll("expression").forEach(el => {
@@ -227,7 +248,8 @@ Formulae.AI._stripMedia = function(doc) {
 		if (el.getAttribute("Description") === "") el.removeAttribute("Description");
 		if (!el.hasAttribute("Value") && !el.hasAttribute("MediaRef")) return;
 		let data = el.getAttribute("Value");
-		if (data) items.push({ el, data, format: el.getAttribute("Format") });
+		let spoken = el.getAttribute("tag") === "Audio.WaveformAudio" && el.hasAttribute("Description");
+		if (data && !spoken) items.push({ el, data, format: el.getAttribute("Format") });
 		el.removeAttribute("Value");
 		el.removeAttribute("Format");
 		el.setAttribute("MediaRef", "omitted");
@@ -305,9 +327,15 @@ Formulae.AI.reinsertMedia = function(xmlString, mediaMap) {
 			el.setAttribute("Value", media.data);
 			if (media.format) el.setAttribute("Format", media.format);
 			el.removeAttribute("MediaRef");
-			// the prompt it was generated from becomes its description
+			// the prompt it was generated from becomes its description; for
+			// speech, the delivery plus the words (later turns know what was
+			// said and how)
 			let prompt = el.getAttribute("Prompt")?.trim();
+			let words = el.getAttribute("Text")?.trim();
+			if (words) prompt = prompt ? `${prompt}: "${words}"` : `"${words}"`;
 			el.removeAttribute("Prompt");
+			el.removeAttribute("Text");
+			el.removeAttribute("Kind");
 			el.removeAttribute("Source");
 			el.removeAttribute("Edit");
 			// the size requested, which _fitMedia already applied
@@ -316,13 +344,17 @@ Formulae.AI.reinsertMedia = function(xmlString, mediaMap) {
 			el.removeAttribute("AspectRatio");
 			if (prompt) el.setAttribute("Description", prompt);
 		}
-		else if (ref?.startsWith("gen-") && el.getAttribute("Prompt")?.trim()) {
-			// not generated (no capability, or a failure): its description, as text
-			console.warn(`AI response: placeholder MediaRef="${ref}" has no generated media, replaced by its Prompt as text`);
-			let kind = el.getAttribute("tag") === "Audio.WaveformAudio" ? "audio" : "image";
+		else if (ref?.startsWith("gen-") && (el.getAttribute("Prompt")?.trim() || el.getAttribute("Text")?.trim())) {
+			// not generated (no capability, or a failure): its description, as
+			// text; for speech, the words
+			let speech = el.getAttribute("tag") === "Audio.WaveformAudio" && el.getAttribute("Text")?.trim();
+			let kind = speech ? "speech" : el.getAttribute("tag") === "Audio.WaveformAudio" ? "audio" : "image";
+			let fallback = speech ? el.getAttribute("Text").trim() : el.getAttribute("Prompt")?.trim();
+			if (!fallback) { el.parentNode?.removeChild(el); return; }
+			console.warn(`AI response: placeholder MediaRef="${ref}" has no generated media, replaced by its ${speech ? "Text" : "Prompt"} as text`);
 			let text = doc.createElement("expression");
 			text.setAttribute("tag", "String.Text");
-			text.setAttribute("Value", `[${kind}: ${el.getAttribute("Prompt").trim()}]`);
+			text.setAttribute("Value", `[${kind}: ${fallback}]`);
 			let replacement = text;
 			// where a block is expected, a paragraph
 			if (["Typesetting.MultiParagraph", "Typesetting.BulletedList", "Typesetting.NumberedList"].includes(el.parentNode?.getAttribute?.("tag"))) {
@@ -340,24 +372,29 @@ Formulae.AI.reinsertMedia = function(xmlString, mediaMap) {
 	return new XMLSerializer().serializeToString(doc);
 };
 
-// Generates, from their Prompt attribute, the gen-N placeholders of the
-// response that have no media in mediaMap, with the Images connection
-// (getImageGenerator: the Main connection, another connection, or none). Adds
-// the media to mediaMap. Returns { usage, images }: usage is the Main
-// connection's, with the generation requests added only when the Main
-// connection drew them (another connection has other models and prices);
-// images, when another connection drew, is { provider, model, count, cost }
-// for the provenance. A placeholder that cannot be generated stays
-// unresolved, and reinsertMedia turns it into its text.
+// Generates the gen-N placeholders of the response that have no media in
+// mediaMap: images (Graphics.RasterGraphics) with the Images connection,
+// speech (Audio.WaveformAudio with Kind="speech") with the Speech connection
+// (getGenerator: the Main connection, another connection, or none). All the
+// requests run together. Adds the media to mediaMap. Returns { usage, images,
+// speech, problems }: usage is the Main connection's, with the generation requests
+// added only when the Main connection made them (another connection has other
+// models and prices); images and speech, when another connection made them,
+// are { provider, model, count, cost } for the provenance. A placeholder that
+// cannot be generated stays unresolved, and reinsertMedia turns it into its
+// text. problems: why, for each placeholder not generated or generated
+// worse than asked ("gen-1 (speech): Rate limit exceeded …"), shown in the
+// answer's details (provenance.problems) and logged to the console.
 //
-// A change of an earlier image ("make it bluer") carries Source (the MediaRef
-// of that image, among the media sent: sentMedia) and Edit (the change, in
-// the user's terms): the generator gets the source image and the Edit text,
-// so it edits instead of redrawing (poc/image_edit_google.js, 2026-12-15: the
-// pose and the scene were kept; the text alone drew a different scene). The
-// wording matters: a description of the result recolored only the cat, "Make
-// it bluer" tinted the whole picture. If the source image was not sent
-// (omitted), the image is drawn from its Prompt alone.
+// Images: drawn from their Prompt. A change of an earlier image ("make it
+// bluer") carries Source (the MediaRef of that image, among the media sent:
+// sentMedia) and Edit (the change, in the user's terms): the generator gets
+// the source image and the Edit text, so it edits instead of redrawing
+// (poc/image_edit_google.js, 2026-12-15: the pose and the scene were kept;
+// the text alone drew a different scene). The wording matters: a description
+// of the result recolored only the cat, "Make it bluer" tinted the whole
+// picture. If the source image was not sent (omitted), the image is drawn
+// from its Prompt alone.
 //
 // Source may list several MediaRefs ("media-0 media-1 media-2"): the first is
 // the image to change, the others are references (a person, a shirt, ...),
@@ -370,32 +407,53 @@ Formulae.AI.reinsertMedia = function(xmlString, mediaMap) {
 // The size the placeholder asks for (_requestedSize) is passed to the
 // generator, which maps it to its own parameters; _fitMedia then makes it
 // exact.
+//
+// Speech: Text is the exact words, Prompt the delivery (who speaks and how).
 Formulae.AI._generateMissingMedia = async function(info, responseXml, mediaMap, controller, usage, sentMedia = {}) {
-	if (!responseXml?.includes("gen-")) return { usage, images: null };
-	let generator = Formulae.AI.getImageGenerator(info);
-	let other = generator !== null && generator.connection !== info.connection;
-	let params = generator?.connection.parameters;
+	let problems = [];
+	let problem = (ref, kind, message) => {
+		console.warn(`AI response: ${ref} (${kind}): ${message}`);
+		problems.push(`${ref} (${kind}): ${message}`);
+	};
+	if (!responseXml?.includes("gen-")) return { usage, images: null, speech: null, problems };
+	let generators = { image: Formulae.AI.getGenerator("image", info), speech: Formulae.AI.getGenerator("speech", info) };
 	let doc = new DOMParser().parseFromString(responseXml, "text/xml");
 	let jobs = [];
 	doc.querySelectorAll("expression[MediaRef]").forEach(el => {
 		let ref = el.getAttribute("MediaRef");
 		if (!ref.startsWith("gen-") || mediaMap[ref]) return;
-		let kind = el.getAttribute("tag") === "Graphics.RasterGraphics" ? "image" : "audio";
+		let tag = el.getAttribute("tag");
+		let kind = tag === "Graphics.RasterGraphics" ? "image"
+			: tag === "Audio.WaveformAudio" && el.getAttribute("Kind") === "speech" ? "speech"
+			: null;
+		if (kind === null) {
+			problem(ref, tag === "Audio.WaveformAudio" ? "audio" : tag, `generated ${tag === "Audio.WaveformAudio" ? `audio of kind "${el.getAttribute("Kind") ?? ""}"` : tag} is not available`);
+			return;
+		}
 		let prompt = el.getAttribute("Prompt")?.trim();
-		if (!prompt) { console.warn(`AI response: ${ref} has no Prompt, cannot be generated`); return; }
-		if (kind !== "image") { console.warn(`AI response: generated ${kind} is not available (${ref})`); return; }
+		let generator = generators[kind];
+
+		if (kind === "speech") {
+			let words = el.getAttribute("Text")?.trim();
+			if (!words) { problem(ref, kind, "it has no Text, so it cannot be spoken"); return; }
+			if (generator === null) { problem(ref, kind, "no connection speaks: Speech is None"); return; }
+			jobs.push({ ref, kind, generator, request: { text: words, prompt: prompt ?? "" }, label: "speech" });
+			return;
+		}
+
+		if (!prompt) { problem(ref, kind, "it has no Prompt, so it cannot be drawn"); return; }
 		if (generator === null) {
-			console.warn(`AI response: no connection draws images (${ref}): ` +
+			problem(ref, kind, "no connection draws images: " +
 				(Formulae.AI.imageConnectionId === "none" ? "Images is None" : "the Main connection cannot draw images, and Images is \"Main connection\""));
 			return;
 		}
 		let sourceRefs = (el.getAttribute("Source") ?? "").trim().split(/\s+/).filter(r => r);
 		let sources = [];
 		if (sourceRefs.length > 0) {
-			if (!sentMedia[sourceRefs[0]]) console.warn(`AI response: ${ref} edits ${sourceRefs[0]}, which was not sent; drawn from its Prompt`);
+			if (!sentMedia[sourceRefs[0]]) problem(ref, kind, `it edits ${sourceRefs[0]}, which was not sent; drawn from its Prompt instead`);
 			else sourceRefs.forEach(r => {
 				if (sentMedia[r]) sources.push({ ref: r, ...sentMedia[r] });
-				else console.warn(`AI response: ${ref} uses ${r} as a reference, which was not sent; skipped`);
+				else problem(ref, kind, `it uses ${r} as a reference, which was not sent; skipped`);
 			});
 		}
 		let edit = el.getAttribute("Edit")?.trim();
@@ -408,37 +466,51 @@ Formulae.AI._generateMissingMedia = async function(info, responseXml, mediaMap, 
 		let size = Formulae.AI._requestedSize(el, false);
 		if (size?.width) text += ` The image must be ${size.width} × ${size.height} pixels.`;
 		else if (size)   text += ` The image must have a ${size.aspectRatio} aspect ratio.`;
-		jobs.push({ ref, kind, text, sources, size });
+		let label = sources.length > 0 ? `edit of ${sources[0].ref}${sources.length > 1 ? " + " + sources.slice(1).map(s => s.ref).join(", ") : ""}` : null;
+		jobs.push({ ref, kind, generator, request: { prompt: text, sources, size }, label });
 	});
-	if (jobs.length === 0) return { usage, images: null };
+	if (jobs.length === 0) return { usage, images: null, speech: null, problems };
 
 	let start = performance.now();
-	let results = await Promise.allSettled(jobs.map(job => generator.provider.onGenerateMedia(params, job.kind, job.text, controller, job.sources, job.size)));
-	let count = 0, cost = null, otherUsage = null;
+	let results = await Promise.allSettled(jobs.map(job => job.generator.provider.onGenerateMedia(job.generator.connection.parameters, job.kind, job.request, controller)));
+	let add = (a, u) => a === null ? { ...u } : { input: a.input + u.input, cached: a.cached + u.cached, output: a.output + u.output };
+	let tally = { image: { count: 0, cost: null, usage: null }, speech: { count: 0, cost: null, usage: null } };
 	results.forEach((result, i) => {
 		let job = jobs[i];
 		if (result.status === "rejected") {
-			console.warn(`AI response: generating ${job.ref} failed: ${result.reason?.message ?? result.reason}`);
+			problem(job.ref, job.kind, `generation failed: ${result.reason?.message ?? result.reason}`);
 			return;
 		}
 		let { media, usage: u } = result.value;
-		if (u && !other) usage = usage === null ? { ...u } : { input: usage.input + u.input, cached: usage.cached + u.cached, output: usage.output + u.output };
-		if (u && other) otherUsage = otherUsage === null ? { ...u } : { input: otherUsage.input + u.input, cached: otherUsage.cached + u.cached, output: otherUsage.output + u.output };
-		if (u?.cost != null) cost = (cost ?? 0) + u.cost;
-		if (media) { mediaMap[job.ref] = media; ++count; }
-		else console.warn(`AI response: generating ${job.ref} returned no ${job.kind}`);
+		let other = job.generator.connection !== info.connection;
+		let t = tally[job.kind];
+		if (u && !other) usage = add(usage, u);
+		if (u && other)  t.usage = add(t.usage, u);
+		if (u?.cost != null) t.cost = (t.cost ?? 0) + u.cost;
+		if (media) { mediaMap[job.ref] = media; ++t.count; }
+		else problem(job.ref, job.kind, `the connection returned no ${job.kind}`);
 	});
-	let by = other ? ` by "${generator.connection.name}" (${generator.connection.parameters.model})` : "";
-	console.info(`AI response: ${jobs.length} placeholder(s) generated from their Prompt${by} in ${((performance.now() - start) / 1000).toFixed(1)} s:`, jobs.map(j => `${j.ref}${j.sources.length > 0 ? ` (edit of ${j.sources[0].ref}${j.sources.length > 1 ? " + " + j.sources.slice(1).map(s => s.ref).join(", ") : ""})` : ""} ${mediaMap[j.ref] ? "ok" : "failed"}`).join(", "));
-	if (otherUsage) console.info(`AI usage of the Images connection: input ${otherUsage.input}, output ${otherUsage.output}${cost != null ? `, cost $${cost.toFixed(4)}` : ""}`);
+	let by = [ "image", "speech" ]
+		.filter(k => jobs.some(j => j.kind === k) && generators[k].connection !== info.connection)
+		.map(k => `${k === "image" ? "images" : "speech"} by "${generators[k].connection.name}" (${generators[k].connection.parameters.model})`);
+	console.info(`AI response: ${jobs.length} placeholder(s) generated${by.length > 0 ? ", " + by.join(", ") + "," : ""} in ${((performance.now() - start) / 1000).toFixed(1)} s:`,
+		jobs.map(j => `${j.ref}${j.label ? ` (${j.label})` : ""} ${mediaMap[j.ref] ? "ok" : "failed"}`).join(", "));
+	for (let k of [ "image", "speech" ]) {
+		let t = tally[k];
+		if (t.usage) console.info(`AI usage of the ${k === "image" ? "Images" : "Speech"} connection: input ${t.usage.input}, output ${t.usage.output}${t.cost != null ? `, cost $${t.cost.toFixed(4)}` : ""}`);
+	}
 
-	let images = other && count > 0 ? {
-		provider: generator.provider.getProviderName(),
-		model:    generator.connection.parameters.model ?? null,
-		count,
-		cost
-	} : null;
-	return { usage, images };
+	// for the provenance: only when another connection made them
+	let record = k => {
+		let g = generators[k];
+		return g && g.connection !== info.connection && tally[k].count > 0 ? {
+			provider: g.provider.getProviderName(),
+			model:    g.connection.parameters.model ?? null,
+			count:    tally[k].count,
+			cost:     tally[k].cost
+		} : null;
+	};
+	return { usage, images: record("image"), speech: record("speech"), problems };
 };
 
 // The size a gen-N image placeholder asks for: { width, height, ratio } (the
@@ -942,7 +1014,9 @@ Formulae.AI.sendToAI = async function(xmlString, controller, history = [], carry
 		model:     model ?? null,
 		reasoning: reasoning ?? null,
 		usage,
-		images:    generated.images // drawn by the Images connection, when it is not the Main one
+		images:    generated.images, // drawn by the Images connection, when it is not the Main one
+		speech:    generated.speech, // spoken by the Speech connection
+		problems:  generated.problems // why placeholders were not generated (or worse than asked)
 	};
 };
 
@@ -1066,7 +1140,7 @@ Formulae.AI._showMainView = function() {
 <tr>
   <td>${esc(conn.name)}</td>
   <td>${esc(conn.providerName)}</td>
-  <td align=center><input type="radio" name="ai-active" data-id="${esc(conn.id)}"${isActive ? " checked" : ""}${canBeMain ? "" : ` disabled title="This connection only generates images; it can be the Images connection"`}></td>
+  <td align=center><input type="radio" name="ai-active" data-id="${esc(conn.id)}"${isActive ? " checked" : ""}${canBeMain ? "" : ` disabled title="This connection does not write text (its Output has no Text); it can be the Images or Speech connection"`}></td>
   <td>
     <button data-action="edit"   data-id="${esc(conn.id)}">Edit</button>&nbsp;
     <button data-action="delete" data-id="${esc(conn.id)}">Delete</button>
@@ -1081,6 +1155,12 @@ Formulae.AI._showMainView = function() {
 		.map(([ value, label ]) => `<option value="${esc(value)}"${value === Formulae.AI.imageConnectionId ? " selected" : ""}>${esc(label)}</option>`)
 		.join("");
 
+	// Speech connection: "None", or a connection that can speak
+	let speechOptions = [ [ "none", "None" ] ]
+		.concat(Formulae.AI.connections.filter(c => Formulae.AI.canSpeak(c)).map(c => [ c.id, c.name ]))
+		.map(([ value, label ]) => `<option value="${esc(value)}"${value === Formulae.AI.speechConnectionId ? " selected" : ""}>${esc(label)}</option>`)
+		.join("");
+
 	table.innerHTML = `
 <tr><th colspan=4>AI Connections
 <tr><th>Name</th><th>Provider</th><th>Main</th><th>Actions</th>
@@ -1088,6 +1168,10 @@ ${rows}
 <tr><td colspan=4>
   <label>Images: <select id="ai-imageConnection">${imageOptions}</select></label><br>
   <small>Draws the images the answer describes but does not include. The image descriptions, and the images to edit, are sent to this connection.</small>
+</td></tr>
+<tr><td colspan=4>
+  <label>Speech: <select id="ai-speechConnection">${speechOptions}</select></label><br>
+  <small>Speaks the texts the answer asks to be read aloud. The words, and how they must be spoken, are sent to this connection.</small>
 </td></tr>
 <tr><td colspan=4>
   <label title="Records the model's reasoning and the token usage of new answers, saved with the document and shown in the AI details view"><input type="checkbox" id="ai-debugInfo"> Development/debug info</label>
@@ -1106,6 +1190,12 @@ ${rows}
 	let imageConnection = table.querySelector("#ai-imageConnection");
 	imageConnection.onchange = () => {
 		Formulae.AI.imageConnectionId = imageConnection.value;
+		Formulae.AI._save();
+	};
+
+	let speechConnection = table.querySelector("#ai-speechConnection");
+	speechConnection.onchange = () => {
+		Formulae.AI.speechConnectionId = speechConnection.value;
 		Formulae.AI._save();
 	};
 

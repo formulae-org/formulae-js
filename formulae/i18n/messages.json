@@ -584,6 +584,9 @@
 	"labelOutputTokens" : "Output tokens",
 	"labelReasoning" : "Reasoning",
 	"labelImages" : "Images",
+	"labelSpeech": "Speech",
+	"labelProblems": "Problems",
+	"labelAIProblems": "Some images or speech could not be generated; open the details to see why",
 	"labelClose" : "Close",
 	"labelNewConversation" : "New conversation"
 }

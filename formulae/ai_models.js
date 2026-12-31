@@ -46,12 +46,79 @@ Formulae.AI.providers = (() => {
 		return map[mimeType.toLowerCase()] ?? mimeType.split("/")[1];
 	}
 	
-	// Image output of an OpenAI-compatible connection: "none" (a text model),
-	// "answer" (the model writes text and images: OpenRouter's "modalities"),
-	// "images" (an image-only model, OpenRouter's Images API: it can only be the
-	// Images connection, never Main). Connections saved before the option had an
-	// imageGeneration checkbox, which meant "answer".
-	const imageOutputOf = params => params.imageOutput ?? (params.imageGeneration ? "answer" : "none");
+	// The outputs of a connection, a list of "text", "images", "speech" (the
+	// Output checkboxes). Each one matches a role: "text" can be Main, "images"
+	// the Images connection, "speech" the Speech connection. One checkbox per
+	// kind, so new kinds do not multiply the options. Connections saved before
+	// had imageOutput ("none", "answer", "images"), or an imageGeneration
+	// checkbox (true meant text and images).
+	const outputsOf = params => {
+		if (Array.isArray(params.outputs)) return params.outputs;
+		switch (params.imageOutput ?? (params.imageGeneration ? "answer" : "none")) {
+			case "answer": return [ "text", "images" ];
+			case "images": return [ "images" ];
+			default:       return [ "text" ];
+		}
+	};
+	const has = (params, output) => outputsOf(params).includes(output);
+
+	const blobToDataUrl = blob => new Promise((resolve, reject) => {
+		let reader = new FileReader();
+		reader.onload = () => resolve(reader.result);
+		reader.onerror = () => reject(reader.error);
+		reader.readAsDataURL(blob);
+	});
+
+	// The combination decides the endpoint, so only these are accepted:
+	// text (chat), text + images (chat with images in the answer), images
+	// (the Images API), speech (the speech endpoint). The message for any
+	// other, or null.
+	const outputsError = outputs => {
+		let key = [ "text", "images", "speech" ].filter(o => outputs.includes(o)).join("+");
+		if ([ "text", "text+images", "images", "speech" ].includes(key)) return null;
+		if (key === "")            return "Select at least one output";
+		if (key === "text+speech") return "Text and speech together are not supported yet";
+		return "This combination of outputs is not supported. A connection writes text (optionally with images), or only draws images, or only speaks.";
+	};
+
+	// The Output row of a configuration form; speech: whether Speech can be
+	// chosen (false: shown disabled); fixedText: Text always on (Gemini)
+	const outputsRow = (speech, fixedText) => `
+<tr><td>Output<td>
+  <label><input type="checkbox" id="ai-out-text"${fixedText ? " checked disabled" : ""}> Text</label>&nbsp;
+  <label><input type="checkbox" id="ai-out-images"> Images</label>&nbsp;
+  <label${speech ? "" : ` title="Not supported yet for this provider"`}><input type="checkbox" id="ai-out-speech"${speech ? "" : " disabled"}> Speech</label><br>
+  <small>Text: it can answer (the Main connection). Images: it draws images (in its answers, or as the Images connection). Speech: it speaks (the Speech connection).</small>`;
+	const readOutputs = table => [ "text", "images", "speech" ].filter(o => table.querySelector(`#ai-out-${o}`).checked);
+	const writeOutputs = (table, outputs) => [ "text", "images", "speech" ].forEach(o => {
+		let box = table.querySelector(`#ai-out-${o}`);
+		if (!box.disabled) box.checked = outputs.includes(o);
+	});
+
+	// Gemini's prebuilt TTS voices. The API has no list of them (an unknown name
+	// gets "No matching speaker voice found for name: …"), so they are fixed.
+	const GEMINI_VOICES = [
+		"Achernar", "Achird", "Algenib", "Algieba", "Alnilam", "Aoede", "Autonoe", "Callirrhoe", "Charon", "Despina",
+		"Enceladus", "Erinome", "Fenrir", "Gacrux", "Iapetus", "Kore", "Laomedeia", "Leda", "Orus", "Puck",
+		"Pulcherrima", "Rasalgethi", "Sadachbia", "Sadaltager", "Schedar", "Sulafat", "Umbriel", "Vindemiatrix", "Zephyr", "Zubenelgenubi"
+	];
+	const GEMINI_DEFAULT_VOICE = "Kore";
+
+	// base64 raw 16-bit little-endian mono PCM → base64 WAV
+	const pcmToWav = (base64, rate) => {
+		let pcm = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
+		let bytes = new Uint8Array(44 + pcm.length);
+		let view = new DataView(bytes.buffer);
+		let ascii = (offset, s) => [ ...s ].forEach((c, i) => bytes[offset + i] = c.charCodeAt(0));
+		ascii(0, "RIFF"); view.setUint32(4, 36 + pcm.length, true); ascii(8, "WAVE");
+		ascii(12, "fmt "); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+		view.setUint32(24, rate, true); view.setUint32(28, rate * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+		ascii(36, "data"); view.setUint32(40, pcm.length, true);
+		bytes.set(pcm, 44);
+		let binary = "";
+		for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+		return btoa(binary);
+	};
 
 	// The size an image generator is asked for. size (Formulae.AI._requestedSize)
 	// is { width, height, ratio }, { aspectRatio, ratio }, or null. Image APIs
@@ -75,9 +142,9 @@ Formulae.AI.providers = (() => {
 
 		// whether the connection can be the Main connection (write the answer)
 		canAnswer(params) {
-			return imageOutputOf(params) !== "images";
+			return has(params, "text");
 		}
-		
+
 		configure(existing, name = "", connId = null) {
 			return new Promise(resolve => {
 				let table = document.createElement("table");
@@ -89,11 +156,10 @@ Formulae.AI.providers = (() => {
 <tr><td>API key<td><input type="password" id="ai-apiKey" size=40>
 <tr><td>Model<td><input type="text" id="ai-model" size=40 placeholder="e.g. openai/gpt-4o">
 <tr><td>Max tokens<td><input type="number" id="ai-maxTokens" size=10 value="4096">
-<tr><td>Image output<td><select id="ai-imageOutput">
-  <option value="none">None (a text model)</option>
-  <option value="answer">In the answer (a model that writes text and images, e.g. google/gemini-nano-banana-3 on OpenRouter)</option>
-  <option value="images">Images only, OpenRouter Images API (e.g. meta/muse-image-2): usable only as the Images connection</option>
-</select>
+${outputsRow(true, false)}
+<tr id="ai-voiceRow"><td>Voice<td><input type="text" id="ai-voice" size=40 list="ai-voices" placeholder="the model's default, if it has one">
+  <datalist id="ai-voices"></datalist><br>
+  <small>Required by some models (e.g. Gemini TTS: Charon, Kore, …). On OpenRouter the list shows the model's voices.</small>
 <tr><td colspan=2 align=center>
   <button id="ai-back">&#x2190; Back</button>&nbsp;
   <button id="ai-save">Save</button>`;
@@ -103,7 +169,36 @@ Formulae.AI.providers = (() => {
 				table.querySelector("#ai-apiKey").value = existing?.apiKey || "";
 				table.querySelector("#ai-model").value = existing?.model || "";
 				table.querySelector("#ai-maxTokens").value = existing?.maxTokens ?? 4096;
-				table.querySelector("#ai-imageOutput").value = existing ? imageOutputOf(existing) : "none";
+				table.querySelector("#ai-voice").value = existing?.voice || "";
+				writeOutputs(table, existing ? outputsOf(existing) : [ "text" ]);
+
+				// Voice: only for speech; the model's voices from OpenRouter's speech catalog
+				let speechBox = table.querySelector("#ai-out-speech");
+				let voiceRow = table.querySelector("#ai-voiceRow");
+				let loadVoices = async () => {
+					voiceRow.hidden = !speechBox.checked;
+					let baseUrl = table.querySelector("#ai-baseUrl").value.trim().replace(/\/$/, "");
+					let model = table.querySelector("#ai-model").value.trim();
+					let list = table.querySelector("#ai-voices");
+					list.innerHTML = "";
+					if (!speechBox.checked || !model || !baseUrl.startsWith("https://openrouter.ai/")) return;
+					try {
+						let data = await (await fetch(`${baseUrl}/audio/speech/models/${model.split("/").map(encodeURIComponent).join("/")}`)).json();
+						let entry = data.data ?? data;
+						let voices = (entry.output_modalities ?? []).find(o => o.type === "speech")?.supported_parameters?.voice?.values ?? [];
+						for (let v of voices) {
+							let option = document.createElement("option");
+							option.value = v;
+							list.appendChild(option);
+						}
+					}
+					catch (e) { console.info(`AI connections: the voices of ${model} could not be listed (${e.message})`); }
+				};
+				speechBox.onchange = loadVoices;
+				table.querySelector("#ai-model").onchange = loadVoices;
+				table.querySelector("#ai-baseUrl").onchange = loadVoices;
+				loadVoices();
+
 				table.querySelector("#ai-back").onclick = () => resolve(null);
 				table.querySelector("#ai-save").onclick = () => {
 					let connName = table.querySelector("#ai-connName").value.trim();
@@ -111,12 +206,18 @@ Formulae.AI.providers = (() => {
 					let apiKey = table.querySelector("#ai-apiKey").value.trim();
 					let model = table.querySelector("#ai-model").value.trim();
 					let maxTokens = parseInt(table.querySelector("#ai-maxTokens").value) || 4096;
+					let outputs = readOutputs(table);
+					let voice = table.querySelector("#ai-voice").value.trim();
 					if (!connName) { alert("Connection name is required"); return; }
 					if (Formulae.AI.connections.some(c => c.id !== connId && c.name === connName)) { alert("A connection with this name already exists"); return; }
 					if (!baseUrl) { alert("Base URL is required"); return; }
 					if (!apiKey)  { alert("API key is required"); return; }
 					if (!model)   { alert("Model is required"); return; }
-					resolve({ name: connName, baseUrl, apiKey, model, maxTokens, imageOutput: table.querySelector("#ai-imageOutput").value });
+					let error = outputsError(outputs);
+					if (error)    { alert(error); return; }
+					let params = { name: connName, baseUrl, apiKey, model, maxTokens, outputs };
+					if (outputs.includes("speech") && voice) params.voice = voice;
+					resolve(params);
 				};
 			});
 		}
@@ -156,10 +257,10 @@ Formulae.AI.providers = (() => {
 		}
 
 		// POST to /chat/completions; image output (OpenRouter's "modalities") only
-		// when the connection has Image generation on
+		// when the connection outputs text and images
 		async _chat(params, messages, controller, extra = {}) {
 			let body = { model: params.model, messages, stream: false, max_tokens: params.maxTokens, ...extra };
-			if (imageOutputOf(params) === "answer") body.modalities = ["image", "text"];
+			if (has(params, "text") && has(params, "images")) body.modalities = ["image", "text"];
 			const response = await fetch(params.baseUrl + "/chat/completions", {
 				signal: controller.signal,
 				method: "POST",
@@ -212,7 +313,7 @@ Formulae.AI.providers = (() => {
 		}
 
 		async onPrompt(params, primer, xml, mediaMap, controller, history = []) {
-			if (!this.canAnswer(params)) throw new Error("This connection only generates images (Image output: Images only); it cannot be the Main connection. Select it as the Images connection instead.");
+			if (!this.canAnswer(params)) throw new Error("This connection does not write text (its Output has no Text), so it cannot be the Main connection. Select it as the Images or Speech connection instead.");
 			let userContent = this._userContent(xml, mediaMap);
 
 			console.log(userContent);
@@ -247,17 +348,22 @@ Formulae.AI.providers = (() => {
 		// nothing in 6 of 6 tries; the plain request drew 2 of 2
 		// (poc/image_converse_openrouter.js, 2026-12-13).
 		canGenerateMedia(params, kind) {
-			return kind === "image" && imageOutputOf(params) !== "none";
+			return (kind === "image" && has(params, "images")) || (kind === "speech" && has(params, "speech"));
 		}
 
-		// sources: [{ ref, data, format }], the image to edit first, then references;
-		// with several, each is labelled with its MediaRef (the prompt names them).
-		// size: a shape only goes as image_config.aspect_ratio; a size in pixels
-		// only as text, already in the prompt (see the Gemini provider; OpenRouter
-		// chat not benched)
-		async onGenerateMedia(params, kind, prompt, controller, sources = [], size = null) {
+		// request: { prompt, sources, size, text }.
+		// Images: prompt is the text for the generator; sources: [{ ref, data,
+		// format }], the image to edit first, then references; with several,
+		// each is labelled with its MediaRef (the prompt names them). size: a
+		// shape only goes as image_config.aspect_ratio; a size in pixels only as
+		// text, already in the prompt (see the Gemini provider; OpenRouter chat
+		// not benched).
+		// Speech: text is the words, prompt the delivery (see _speechApi).
+		async onGenerateMedia(params, kind, request, controller) {
 			if (!this.canGenerateMedia(params, kind)) throw new Error(`Cannot generate ${kind}`);
-			if (imageOutputOf(params) === "images") return this._imagesApi(params, prompt, controller, sources, size);
+			if (kind === "speech") return this._speechApi(params, request, controller);
+			let { prompt, sources = [], size = null } = request;
+			if (!has(params, "text")) return this._imagesApi(params, prompt, controller, sources, size);
 			let content = sources.length === 0 ? prompt : [
 				...sources.flatMap(s => [
 					...(sources.length > 1 ? [ { type: "text", text: `[MediaRef: ${s.ref}]` } ] : []),
@@ -270,6 +376,50 @@ Formulae.AI.providers = (() => {
 			const data = await this._chat(params, [{ role: "user", content }], controller, extra);
 			let images = await this._images(data.choices?.[0]?.message ?? {}, controller);
 			return { media: images[0] ?? null, usage: this._usage(data.usage) };
+		}
+
+		// Speech (POST /audio/speech, OpenAI's speech API, also OpenRouter's):
+		// input is the exact words (Text), instructions the delivery (Prompt:
+		// who speaks and how, speed included), voice the connection's. The
+		// response is the audio itself; its Content-Type is the format. MP3 is
+		// asked for (about 15 KB per second); a model that rejects it (Gemini
+		// TTS: WAV only, about 47 KB per second) is asked again for WAV.
+		// poc/tts_openrouter.js, 2026-12-27: Gemini TTS followed the delivery
+		// well (a slow, sad reading: 7.4 s became 11.8 s); Fish S3 partly; Fish
+		// S2.1 ignored it. No usage in the response: count only.
+		async _speechApi(params, request, controller) {
+			let body = { model: params.model, input: request.text, response_format: "mp3" };
+			if (request.prompt) body.instructions = request.prompt;
+			if (params.voice)   body.voice = params.voice;
+			const post = body => fetch(params.baseUrl + "/audio/speech", {
+				signal: controller.signal,
+				method: "POST",
+				headers: this._headers(params),
+				body: JSON.stringify(body)
+			});
+			const errorOf = async response => {
+				let type = response.headers.get("Content-Type") ?? "";
+				if (response.ok && !type.startsWith("application/json") && !type.startsWith("text/")) return null;
+				let text = await response.text();
+				try {
+					let data = JSON.parse(text);
+					let e = data.error ?? data;
+					return typeof e === "string" ? e : (e.message ?? JSON.stringify(e));
+				}
+				catch { return `HTTP ${response.status}: ${text.slice(0, 200)}`; }
+			};
+			let response = await post(body);
+			let error = await errorOf(response);
+			if (error) {
+				console.info(`AI speech: MP3 rejected (${error}), retried with WAV`);
+				response = await post({ ...body, response_format: "wav" });
+				error = await errorOf(response);
+				if (error) throw new Error(error);
+			}
+			let blob = await response.blob();
+			let format = (response.headers.get("Content-Type") ?? "audio/mpeg").split(";")[0].trim();
+			let dataUrl = await blobToDataUrl(blob);
+			return { media: { data: dataUrl.slice(dataUrl.indexOf(",") + 1), format }, usage: null };
 		}
 
 		// OpenRouter's Images API (POST /images), for image-only models
@@ -448,7 +598,12 @@ Formulae.AI.providers = (() => {
 	
 	class GoogleProvider {
 		getProviderName() { return "Google (Gemini)"; }
-		
+
+		// whether the connection can be the Main connection (write the answer)
+		canAnswer(params) {
+			return has(params, "text");
+		}
+
 		configure(existing, name = "", connId = null) {
 			return new Promise(resolve => {
 				let table = document.createElement("table");
@@ -469,8 +624,12 @@ Formulae.AI.providers = (() => {
     <option value="gemini-3.1-flash-image">
     <option value="gemini-3.1-flash-lite-image">
     <option value="gemini-3-pro-image">
+    <option value="gemini-3.8-flash-tts">
   </datalist>
-<tr><td>Image generation<td><label><input type="checkbox" id="ai-imageGen"> Enable (requires an image model, e.g. gemini-nano-banana-3)</label>
+${outputsRow(true, false)}
+<tr><td><td><small>Images requires an image model, e.g. gemini-nano-banana-3. Speech requires a TTS model, e.g. gemini-3.8-flash-tts.</small>
+<tr id="ai-voiceRow"><td>Voice<td><input type="text" id="ai-voice" size=40 list="ai-gemini-voices" placeholder="${GEMINI_DEFAULT_VOICE}, if empty">
+  <datalist id="ai-gemini-voices">${GEMINI_VOICES.map(v => `<option value="${v}">`).join("")}</datalist>
 <tr><td colspan=2 align=center>
   <button id="ai-back">&#x2190; Back</button>&nbsp;
   <button id="ai-save">Save</button>`;
@@ -478,22 +637,30 @@ Formulae.AI.providers = (() => {
 				table.querySelector("#ai-connName").value = name;
 				table.querySelector("#ai-apiKey").value = existing?.apiKey || "";
 				table.querySelector("#ai-model").value = existing?.model || "gemini-3.8-flash";
-				table.querySelector("#ai-imageGen").checked = existing?.imageGeneration ?? false;
+				table.querySelector("#ai-voice").value = existing?.voice || "";
+				writeOutputs(table, existing ? outputsOf(existing) : [ "text" ]);
+				let speechBox = table.querySelector("#ai-out-speech");
+				let voiceRow = table.querySelector("#ai-voiceRow");
+				speechBox.onchange = () => voiceRow.hidden = !speechBox.checked;
+				speechBox.onchange();
 				table.querySelector("#ai-back").onclick = () => resolve(null);
 				table.querySelector("#ai-save").onclick = () => {
 					let connName = table.querySelector("#ai-connName").value.trim();
 					let apiKey = table.querySelector("#ai-apiKey").value.trim();
 					let model  = table.querySelector("#ai-model").value.trim();
+					let outputs = readOutputs(table);
+					let voice = table.querySelector("#ai-voice").value.trim();
 					if (!connName) { alert("Connection name is required"); return; }
 					if (Formulae.AI.connections.some(c => c.id !== connId && c.name === connName)) { alert("A connection with this name already exists"); return; }
 					if (!apiKey) { alert("API key is required"); return; }
 					if (!model)  { alert("Model is required"); return; }
-					resolve({
-						name: connName,
-						apiKey,
-						model,
-						imageGeneration: table.querySelector("#ai-imageGen").checked
-					});
+					// Images alone: Gemini image models also write text, and the
+					// Images API is OpenRouter's, so it means text and images here
+					let error = outputs.join("+") === "images" ? "Images alone is not available for Google connections; check Text and Images" : outputsError(outputs);
+					if (error)   { alert(error); return; }
+					let params = { name: connName, apiKey, model, outputs };
+					if (outputs.includes("speech") && voice) params.voice = voice;
+					resolve(params);
 				};
 			});
 		}
@@ -503,8 +670,9 @@ Formulae.AI.providers = (() => {
 		// limit=0"), has a storage cost, and expires. Gemini caches a repeated
 		// prefix implicitly (primer, then the conversation) at no storage cost.
 		async onStart(params, primer) {}
-		
+
 		async onPrompt(params, primer, xml, mediaMap, controller, history = []) {
+			if (!this.canAnswer(params)) throw new Error("This connection does not write text (its Output has no Text), so it cannot be the Main connection. Select it as the Speech connection instead.");
 			// Parts of a user message: the XML text, preceded by its media, if any
 			let userParts = (text, mediaMap) => {
 				let parts = [];
@@ -523,7 +691,7 @@ Formulae.AI.providers = (() => {
 				]
 			};
 			
-			if (params.imageGeneration) {
+			if (has(params, "images")) {
 				body.generationConfig = { responseModalities: ["TEXT", "IMAGE"] };
 			}
 			
@@ -577,10 +745,10 @@ Formulae.AI.providers = (() => {
 		// attribute of a gen-N placeholder left without media). A plain request:
 		// no primer, no history. With the primer, image models often write the
 		// XML and draw nothing; a plain request draws reliably (poc test bench,
-		// image_converse_google.js). Only images for now; audio would need its
-		// own generator model (speech, music).
+		// image_converse_google.js). Images from an image model, speech from a
+		// TTS model (_speech).
 		canGenerateMedia(params, kind) {
-			return kind === "image" && !!params.imageGeneration;
+			return (kind === "image" && has(params, "images")) || (kind === "speech" && has(params, "speech"));
 		}
 
 		// sources: [{ ref, data, format }], the image to edit first, then references;
@@ -590,8 +758,10 @@ Formulae.AI.providers = (() => {
 		// overrides the text (poc/image_size.js, 2026-12-26,
 		// gemini-nano-banana-3: "must be 800 × 600 pixels" alone gave 800 × 600;
 		// with aspectRatio 4:3 it gave 1152 × 864)
-		async onGenerateMedia(params, kind, prompt, controller, sources = [], size = null) {
+		async onGenerateMedia(params, kind, request, controller) {
 			if (!this.canGenerateMedia(params, kind)) throw new Error(`Cannot generate ${kind}`);
+			if (kind === "speech") return this._speech(params, request, controller);
+			let { prompt, sources = [], size = null } = request;
 			let generationConfig = { responseModalities: ["TEXT", "IMAGE"] };
 			if (size && !size.width) generationConfig.imageConfig = { aspectRatio: nearestAspectRatio(size.ratio) };
 			let parts = [
@@ -619,6 +789,53 @@ Formulae.AI.providers = (() => {
 			return {
 				media: part ? { data: part.inlineData.data, format: part.inlineData.mimeType } : null,
 				usage: Formulae.AI.googleUsage(data.usageMetadata)
+			};
+		}
+
+		// Native Gemini text-to-speech, through the Interactions API
+		// (POST v1beta/interactions, aistudio.google.com/docs/speech-generation):
+		// the words are a verbatim transcript, the delivery a separate style
+		// (a speech_metadata annotation). generateContent has no such field:
+		// the delivery had to go in the text, and was read aloud about half
+		// the time, in brackets, as tags, or as instructions (a system
+		// instruction is refused). poc/tts_google_style.js, 2026-12-29:
+		// 30 of 30 clips with the words only, the style followed (a sad,
+		// slow reading: 7.2 s became 11.9 s), inline <sigh> performed.
+		// The answer is a WAV file; raw PCM ("audio/L16;…;rate=24000") gets
+		// a WAV header.
+		async _speech(params, request, controller) {
+			let item = { type: "text", text: request.text };
+			if (request.prompt) item.annotations = [ { type: "speech_metadata", style: request.prompt } ];
+			let body = {
+				model: params.model,
+				input: [ { type: "user_input", content: [ item ] } ],
+				response_format: { type: "audio" }
+			};
+			// a style needs a voice ("Request contains an invalid argument"
+			// without one; "Missing voice in speech_config" with [{}]): Kore,
+			// the voice of Google's examples, when none is set
+			let voice = params.voice || (request.prompt ? GEMINI_DEFAULT_VOICE : null);
+			if (voice) body.generation_config = { speech_config: [ { voice } ] };
+			const response = await fetch("https://generativelanguage.googleapis.com/v1beta/interactions", {
+				signal: controller.signal,
+				method: "POST",
+				headers: { "Content-Type": "application/json", "x-goog-api-key": params.apiKey },
+				body: JSON.stringify(body)
+			});
+			const data = await response.json();
+			if (data.error) throw new Error(data.error.message);
+			let audio = (data.steps ?? []).flatMap(s => s.content ?? []).find(c => c.type === "audio" && c.data);
+			let media = null;
+			if (audio) {
+				let mime = audio.mime_type ?? "audio/wav";
+				media = /^audio\/(L16|pcm)/i.test(mime)
+					? { data: pcmToWav(audio.data, Number(/rate=(\d+)/.exec(mime)?.[1] ?? 24000)), format: "audio/wav" }
+					: { data: audio.data, format: mime.split(";")[0].trim() };
+			}
+			let u = data.usage;
+			return {
+				media,
+				usage: u ? { input: u.total_input_tokens ?? 0, cached: u.total_cached_tokens ?? 0, output: u.total_output_tokens ?? 0 } : null
 			};
 		}
 	}

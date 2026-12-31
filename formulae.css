@@ -120,6 +120,12 @@ div.row .provenance img {
 	height: 1.5em;
 }
 
+/* the label's warning mark: some generated media could not be made (see the details) */
+div.row .provenance .provenance-warning {
+	color: #b35c00;
+	font-size: 1.2em;
+}
+
 /* Conversation start label, at the top of a flagged row (it follows the canvas in the DOM) */
 div.row .conversation-start {
 	order: -1;

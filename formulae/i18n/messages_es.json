@@ -584,6 +584,9 @@
 	"labelOutputTokens" : "Tokens de salida",
 	"labelReasoning" : "Razonamiento",
 	"labelImages" : "Imágenes",
+	"labelSpeech": "Voz",
+	"labelProblems": "Problemas",
+	"labelAIProblems": "Algunas imágenes o voces no pudieron generarse; abra los detalles para ver por qué",
 	"labelClose" : "Cerrar",
 	"labelNewConversation" : "Nueva conversación"
 }

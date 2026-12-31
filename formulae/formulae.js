@@ -138,14 +138,15 @@ Formulae.createExpression = function(tag, ...children) {
 };
 
 // Output provenance: how an output row was produced. It is kept in handler.provenance as
-//    { source, date, duration, provider, model, reasoning, usage, images }
+//    { source, date, duration, provider, model, reasoning, usage, images, speech }
 // source is "compute" or "converse", date is milliseconds since the epoch (when the result
 // was produced), duration is in milliseconds, the last five are for converse only.
 // usage is { input, cached, output } tokens. reasoning and usage are recorded only with
 // the "Development/debug info" option (Formulae.AI.isDebugInfo).
 // images, when images of the answer were drawn by an Images connection other than the
 // Main one, is { provider, model, count, cost }; cost (USD, when the server reports it)
-// only with the debug option.
+// only with the debug option. speech, likewise, for the clips spoken by the Speech
+// connection.
 // Any field but source may be null. A null provenance means "origin unknown".
 // Always assign it with Formulae.setProvenance, which also updates the row's AI label.
 //
@@ -172,13 +173,18 @@ Formulae.provenanceToRow = function(provenance, rowElement) {
 		if (usage.output != null) rowElement.setAttribute("OutputTokens", String(usage.output));
 	}
 
-	let images = provenance.images;
-	if (images != null) {
-		if (images.provider != null) rowElement.setAttribute("ImageProvider", images.provider);
-		if (images.model    != null) rowElement.setAttribute("ImageModel",    images.model);
-		if (images.count    != null) rowElement.setAttribute("ImageCount",    String(images.count));
-		if (images.cost     != null) rowElement.setAttribute("ImageCost",     String(images.cost));
+	// generated media: ImageProvider, ImageModel, …; SpeechProvider, SpeechModel, …
+	for (let [ field, prefix ] of [ [ "images", "Image" ], [ "speech", "Speech" ] ]) {
+		let media = provenance[field];
+		if (media == null) continue;
+		if (media.provider != null) rowElement.setAttribute(prefix + "Provider", media.provider);
+		if (media.model    != null) rowElement.setAttribute(prefix + "Model",    media.model);
+		if (media.count    != null) rowElement.setAttribute(prefix + "Count",    String(media.count));
+		if (media.cost     != null) rowElement.setAttribute(prefix + "Cost",     String(media.cost));
 	}
+
+	// one per line
+	if (provenance.problems?.length > 0) rowElement.setAttribute("Problems", provenance.problems.join("\n"));
 };
 
 Formulae.provenanceFromRow = function(rowElement) {
@@ -193,14 +199,16 @@ Formulae.provenanceFromRow = function(rowElement) {
 	let usage = { input: integer("InputTokens"), cached: integer("CachedTokens"), output: integer("OutputTokens") };
 	if (usage.input == null && usage.cached == null && usage.output == null) usage = null;
 
-	let cost = rowElement.getAttribute("ImageCost");
-	let images = {
-		provider: rowElement.getAttribute("ImageProvider"),
-		model:    rowElement.getAttribute("ImageModel"),
-		count:    integer("ImageCount"),
-		cost:     cost !== null && cost !== "" && isFinite(Number(cost)) ? Number(cost) : null
+	let generated = prefix => {
+		let cost = rowElement.getAttribute(prefix + "Cost");
+		let media = {
+			provider: rowElement.getAttribute(prefix + "Provider"),
+			model:    rowElement.getAttribute(prefix + "Model"),
+			count:    integer(prefix + "Count"),
+			cost:     cost !== null && cost !== "" && isFinite(Number(cost)) ? Number(cost) : null
+		};
+		return media.provider == null && media.model == null && media.count == null ? null : media;
 	};
-	if (images.provider == null && images.model == null && images.count == null) images = null;
 
 	return {
 		source:    source,
@@ -210,7 +218,9 @@ Formulae.provenanceFromRow = function(rowElement) {
 		model:     rowElement.getAttribute("Model"),
 		reasoning: rowElement.getAttribute("Reasoning"),
 		usage:     usage,
-		images:    images
+		images:    generated("Image"),
+		speech:    generated("Speech"),
+		problems:  (rowElement.getAttribute("Problems") ?? "").split("\n").filter(line => line !== "")
 	};
 };
 
@@ -263,7 +273,17 @@ Formulae.updateProvenanceLabel = function(handler) {
 	
 	label.replaceChildren(img, document.createTextNode(text));
 	label.title = [ provenance.provider, provenance.model ].filter(x => x != null).join(" · ");
-	label.setAttribute("aria-label", Formulae.messages.labelAIGenerated + (label.title ? ": " + label.title : ""));
+	let ariaLabel = Formulae.messages.labelAIGenerated + (label.title ? ": " + label.title : "");
+	// a warning mark when some generated media could not be made; the details tell why
+	if (provenance.problems?.length > 0) {
+		let mark = document.createElement("span");
+		mark.classList.add("provenance-warning");
+		mark.textContent = "\u26A0";
+		label.appendChild(mark);
+		label.title += (label.title ? "\n" : "") + Formulae.messages.labelAIProblems;
+		ariaLabel += ". " + Formulae.messages.labelAIProblems;
+	}
+	label.setAttribute("aria-label", ariaLabel);
 };
 
 Formulae.showProvenance = function(handler) {
@@ -300,13 +320,19 @@ Formulae.showProvenance = function(handler) {
 		if (usage.cached != null) addRow(Formulae.messages.labelCachedTokens, tokens(usage.cached));
 		if (usage.output != null) addRow(Formulae.messages.labelOutputTokens, tokens(usage.output));
 	}
-	let images = provenance.images;
-	if (images != null) {
+	for (let [ field, label ] of [ [ "images", Formulae.messages.labelImages ], [ "speech", Formulae.messages.labelSpeech ] ]) {
+		let media = provenance[field];
+		if (media == null) continue;
 		// "muse-image-2 (2)", "… · $0.0200" with the cost
-		let text = (images.model != null ? Formulae.shortModelName(images.model) : (images.provider ?? "")) +
-			(images.count != null ? ` (${images.count})` : "") +
-			(images.cost != null ? ` · $${images.cost.toFixed(4)}` : "");
-		addRow(Formulae.messages.labelImages, text);
+		let text = (media.model != null ? Formulae.shortModelName(media.model) : (media.provider ?? "")) +
+			(media.count != null ? ` (${media.count})` : "") +
+			(media.cost != null ? ` · $${media.cost.toFixed(4)}` : "");
+		addRow(label, text);
+	}
+	if (provenance.problems?.length > 0) {
+		let pre = document.createElement("pre");
+		pre.textContent = provenance.problems.join("\n");
+		addRow(Formulae.messages.labelProblems, pre);
 	}
 	if (provenance.reasoning != null && provenance.reasoning !== "") {
 		let pre = document.createElement("pre");
@@ -1736,7 +1762,8 @@ Formulae.converse = () => {
 			model:     active?.connection.parameters.model ?? null,
 			reasoning: null,
 			usage:     null,
-			images:    null
+			images:    null,
+			speech:    null
 		};
 		
 		try {
@@ -1764,6 +1791,10 @@ Formulae.converse = () => {
 			if (response.images) { // drawn by another connection (the Images connection)
 				provenance.images = { ...response.images, cost: Formulae.AI.isDebugInfo() ? response.images.cost : null };
 			}
+			if (response.speech) { // spoken by the Speech connection
+				provenance.speech = { ...response.speech, cost: Formulae.AI.isDebugInfo() ? response.speech.cost : null };
+			}
+			if (response.problems?.length > 0) provenance.problems = response.problems; // shown with a warning mark
 			if (Formulae.AI.isDebugInfo()) { // for development only, off by default
 				provenance.reasoning = response.reasoning;
 				provenance.usage     = response.usage;
