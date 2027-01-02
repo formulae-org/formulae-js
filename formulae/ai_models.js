@@ -420,11 +420,19 @@ ${outputsRow(true, false)}
 		// catalog when it was saved); for connections saved before, a model
 		// that rejected MP3 is asked for WAV directly for the rest of the
 		// session (_wavModels).
+		// Sound cues in the words ("[laugh]"): when the delivery describes the
+		// same sounds too, extra ones appear; a sentence added to the delivery
+		// prevents it on Fish S3 (poc/tts_cue_guard.js, 2027-01-01: exact
+		// clips 3/6 → 6/6; no effect on Gemini TTS, no harm either).
 		async _speechApi(params, request, controller) {
 			let modelKey = `${params.baseUrl} ${params.model}`;
 			let format = params.speechFormat ?? (this._wavModels?.has(modelKey) ? "wav" : "mp3");
 			let body = { model: params.model, input: request.text, response_format: format };
-			if (request.prompt) body.instructions = request.prompt;
+			if (request.prompt) {
+				body.instructions = request.prompt;
+				if (/\[[^\]\n]+\]/.test(request.text))
+					body.instructions = `${request.prompt.replace(/[\s.]*$/, "")}. Make only the sounds marked in square brackets in the text, exactly where they are marked, and no others.`;
+			}
 			if (params.voice)   body.voice = params.voice;
 			const post = body => fetch(params.baseUrl + "/audio/speech", {
 				signal: controller.signal,

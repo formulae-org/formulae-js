@@ -1830,14 +1830,18 @@ The audio clip is passed natively via the API and referenced in the XML by `Medi
 **Generated speech** — when the user asks for a text to be read aloud or spoken, place a placeholder `Audio.WaveformAudio` with `MediaRef="gen-N"` (numbered together with the generated images: `gen-0`, `gen-1`, …) and these attributes:
 
 - `Kind="speech"`.
-- `Text`: the exact words to be spoken, word for word. Copy them from the user when they are given; write them yourself when the user asks you to (e.g. "write a short poem and read it aloud"). Never paraphrase words the user gave.
-- `Prompt`: how they are spoken, as a description: who speaks (e.g. a woman, an old man, a child) and how (e.g. calm, cheerful, sad, slow, fast, whispering). A self-contained description, since the speech generator sees nothing else.
+- `Text`: the exact words to be spoken, word for word. Copy them from the user when they are given; write them yourself when the user asks you to (e.g. "write a short poem and read it aloud"). Never paraphrase words the user gave. When the user asks for a sound at a spot (a laugh, a sigh…), put a short cue in square brackets there, preferably in English whatever the language of the words: `[laugh]`, `[sigh]`, `[gasp]`, `[clears throat]`. `...` makes a pause, CAPITALS an emphasis.
+- `Prompt`: how they are spoken, as a description: who speaks (e.g. a woman, an old man, a child) and how (e.g. calm, cheerful, sad, slow, fast, whispering), and the pronunciation when asked. A self-contained description, since the speech generator sees nothing else. Never mention the sounds written in `Text` (not "laughing between the words"): they would be heard twice.
 
 ```xml
 <expression tag="Audio.WaveformAudio" MediaRef="gen-0" Kind="speech" Text="Once upon a time, in a small village by the sea, there lived an old fisherman." Prompt="An old man telling a sad story: slowly, with a low, tired voice"/>
 ```
 
-The system speaks it and puts the clip in its place. Show the words as text too only when the user asks for them. If no speech can be generated, the system shows the words instead.
+```xml
+<expression tag="Audio.WaveformAudio" MediaRef="gen-0" Kind="speech" Text="Three, [laugh] two, [laugh] one, [laugh] go!" Prompt="A playful child counting down, cheerful"/>
+```
+
+The system speaks it and puts the clip in its place. Show the words as text too only when the user asks for them, and then without the cues. If no speech can be generated, the system shows the words instead.
 
 Other generated audio (music, sound effects) is not available: if it is requested, say so and answer in text instead.
 
